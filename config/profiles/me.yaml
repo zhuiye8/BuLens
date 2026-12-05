@@ -1,0 +1,55 @@
+profile_meta:
+  id: "me"
+  display_name: "我自己"
+  active: true
+
+demographics:
+  description: "26岁男性，江苏（冬季湿冷，室内无集中供暖）"
+  height_cm: 172
+  weight_kg: 72
+  body_type: "上半身偏瘦，下半身较壮（大腿与臀部围度较大）"
+
+laundry_habits:
+  washing: "全部洗衣机水洗（支持细网洗衣袋、冷水轻柔/羊毛洗模式、中性丝毛净）"
+  drying: "羊毛/醋纤/毛呢大衣自然晾干；纯棉/莫代尔/化纤可进烘干机低温档"
+  uses_dryer: true
+  machine_wash_only: true
+
+style_constraints:
+  existing_items:
+    - "黑灰色长款大衣"
+  target_vibe: "Clean Fit / 日系松弛感 / 年轻干净，拒绝老气商务感"
+  preferred_colors:
+    - "燕麦米白"
+    - "浅花灰"
+    - "藏青"
+    - "复古水洗中蓝"
+    - "黑白拼色"
+    - "生胶底"
+  avoid_colors: []
+
+# 品类专属硬约束（开放式字典，不同成员可自由定义任意品类规则）
+category_constraints:
+  pants:
+    fit: "双褶宽直筒 / 宽松直筒"
+    thigh_width_cm_range: [34.0, 37.0]      # 理想单面平铺大腿围区间
+    thigh_width_min_hard: 33.5              # < 33.5cm 一票否决
+    leg_opening_cm_range: [22.0, 24.5]
+    length_cm_range: [100.0, 103.0]
+    fabric_rule: "西裤需含粘胶/人造丝保证垂感（冬款带微磨毛）；休闲裤需长绒棉酵素水洗；牛仔裤需13oz-14.5oz重磅软水洗"
+  tops_midlayer:
+    style: "落肩纯色连帽卫衣 / 半拉链翻领卫衣 / 纯棉打底白T"
+    weight_gsm_min: 420
+    length_cm_range: [67.0, 70.0]
+    fabric_rule: "重磅纯棉/高棉毛圈优先，拒绝廉价起球薄化纤"
+  shoes:
+    style: "复古德训鞋 / 厚底纯皮休闲板鞋 / 麂皮袋鼠鞋"
+    upper_material_allow:
+      - "头层牛皮"
+      - "牛反绒"
+      - "麂皮"
+    upper_material_ban:
+      - "网面跑鞋"
+      - "PU"
+      - "超纤革"
+    sole_thickness_cm_range: [2.8, 4.2]

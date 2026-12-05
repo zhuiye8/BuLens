@@ -1,0 +1,164 @@
+# BuyLens Role-Based Model Router (2026-12 verified model IDs)
+# 所有 API Key 均通过 *_env 引用 .env 中的环境变量，严禁在此文件写入真实密钥！
+#
+# wire 可选值 (driver: openai_compat):
+#   - chat_completions   : POST {base_url}/chat/completions (百炼/第三方网关/Ollama 最通用)
+#   - responses          : POST {base_url}/responses (DeepSeek V4 / OpenAI 2026 推荐)
+#   - anthropic_messages : POST {base_url}/v1/messages (Anthropic 兼容端点)
+#
+# 注意：DeepSeek 旧版别名 deepseek-chat / deepseek-reasoner 已于 2026-07-24 UTC 下线；
+#       现役官方模型为 deepseek-flash (原生视觉+文本) 与 deepseek-v4-pro (纯文本深度思考)。
+
+version: 1
+
+slots:
+  # 默认优先使用你的 Qwen Token Plan 订阅（已探活确认 qwen4-max / qwen3.8-flash / deepseek-v4.1-flash / deepseek-v4-pro）
+  vision_extract: "qwen_token_plan"
+  text_audit: "qwen_token_plan"
+  profile_edit: "qwen_token_plan"
+
+providers:
+  qwen_token_plan:
+    display_name: "Qwen4 Max (Token Plan)"
+    driver: "openai_compat"
+    wire: "chat_completions"
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    base_url_env: "QWEN_TOKEN_PLAN_BASE_URL"
+    api_key_env: "QWEN_TOKEN_PLAN_API_KEY"
+    model: "qwen4-max"
+    model_env: "QWEN_TOKEN_PLAN_MODEL"
+    supports_vision: true
+    supports_json_schema: false
+    max_tokens: 8192
+    reasoning_effort: "low"
+    temperature: 0.2
+    timeout_seconds: 120
+    note: "Qwen Token Plan 旗舰原生多模态模型（支持图文理解与思考）。"
+
+  qwen_tp_flash:
+    display_name: "Qwen3.8 Flash (Token Plan 极速)"
+    driver: "openai_compat"
+    wire: "chat_completions"
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    base_url_env: "QWEN_TOKEN_PLAN_BASE_URL"
+    api_key_env: "QWEN_TOKEN_PLAN_API_KEY"
+    model: "qwen3.8-flash"
+    supports_vision: true
+    supports_json_schema: false
+    max_tokens: 8192
+    reasoning_effort: "low"
+    temperature: 0.2
+    timeout_seconds: 90
+    note: "同订阅高速低消耗档位，适合高频批量抽取。"
+
+  qwen_tp_deepseek_flash:
+    display_name: "DeepSeek V4.1 Flash (Token Plan 多模态)"
+    driver: "openai_compat"
+    wire: "chat_completions"
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    base_url_env: "QWEN_TOKEN_PLAN_BASE_URL"
+    api_key_env: "QWEN_TOKEN_PLAN_API_KEY"
+    model: "deepseek-v4.1-flash"
+    supports_vision: true
+    supports_json_schema: false
+    max_tokens: 8192
+    reasoning_effort: "low"
+    temperature: 0.2
+    timeout_seconds: 120
+    note: "通过 Token Plan 直调 deepseek-v4.1-flash（原生支持视觉输入）。"
+
+  qwen_tp_deepseek_pro:
+    display_name: "DeepSeek V4 Pro (Token Plan 深度文本)"
+    driver: "openai_compat"
+    wire: "chat_completions"
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    base_url_env: "QWEN_TOKEN_PLAN_BASE_URL"
+    api_key_env: "QWEN_TOKEN_PLAN_API_KEY"
+    model: "deepseek-v4-pro"
+    supports_vision: false
+    supports_json_schema: false
+    max_tokens: 8192
+    reasoning_effort: "high"
+    temperature: 0.7
+    timeout_seconds: 150
+    note: "通过 Token Plan 直调 deepseek-v4-pro（纯文本深度推理，不可绑至 vision_extract）。"
+
+  deepseek_flash:
+    display_name: "DeepSeek 官方 Flash (V4.1 原生多模态)"
+    driver: "openai_compat"
+    wire: "chat_completions"
+    base_url: "https://api.deepseek.com"
+    base_url_env: "DEEPSEEK_BASE_URL"
+    api_key_env: "DEEPSEEK_API_KEY"
+    model: "deepseek-flash"
+    supports_vision: true
+    supports_json_schema: true
+    max_tokens: 8192
+    reasoning_effort: "low"
+    temperature: 0.2
+    timeout_seconds: 120
+    note: "DeepSeek 官方 api.deepseek.com，V4.1-Flash 原生支持图片与 json_schema，非高峰半价。"
+
+  deepseek_v4_pro:
+    display_name: "DeepSeek 官方 V4 Pro (纯文本 Responses)"
+    driver: "openai_compat"
+    wire: "responses"
+    base_url: "https://api.deepseek.com"
+    base_url_env: "DEEPSEEK_BASE_URL"
+    api_key_env: "DEEPSEEK_API_KEY"
+    model: "deepseek-v4-pro"
+    supports_vision: false
+    supports_json_schema: true
+    max_tokens: 8192
+    reasoning_effort: "high"
+    temperature: 1.0
+    timeout_seconds: 150
+    note: "DeepSeek 官方 Responses API 旗舰纯文本推理（不支持图片输入）。"
+
+  custom_openai:
+    display_name: "自定义 OpenAI 兼容网关"
+    driver: "openai_compat"
+    wire: "chat_completions"
+    base_url: ""
+    base_url_env: "CUSTOM_LLM_BASE_URL"
+    api_key_env: "CUSTOM_LLM_API_KEY"
+    model: ""
+    model_env: "CUSTOM_LLM_MODEL"
+    supports_vision: true
+    supports_json_schema: false
+    max_tokens: 8192
+    reasoning_effort: "low"
+    temperature: 0.2
+    timeout_seconds: 120
+    note: "在 .env 填写 CUSTOM_LLM_BASE_URL / CUSTOM_LLM_API_KEY / CUSTOM_LLM_MODEL 即可接入任意代理或 Ollama。"
+
+  cli_agy:
+    display_name: "Antigravity CLI (agy)"
+    driver: "cli_agy"
+    binary: "agy"
+    model: ""
+    supports_vision: true
+    supports_json_schema: true
+    reasoning_effort: "medium"
+    timeout_seconds: 180
+    note: "复用本机 agy 订阅（-p --output-format json --json-schema --sandbox --add-dir）。"
+
+  cli_codex:
+    display_name: "Codex CLI (codex exec)"
+    driver: "cli_codex"
+    binary: "codex"
+    cli_profile: ""
+    model: ""
+    supports_vision: true
+    supports_json_schema: true
+    reasoning_effort: "medium"
+    timeout_seconds: 180
+    note: "复用本机 codex（exec --ephemeral --sandbox read-only -i <img...> --output-schema）。可填 cli_profile。"
+
+  mock:
+    display_name: "离线 Mock 演示模式 (零费用)"
+    driver: "mock"
+    supports_vision: true
+    supports_json_schema: true
+    timeout_seconds: 10
+    note: "零 API 消耗，按商品标题/文本返回确定性结构化结果，用于单测、evals 与界面演示。"

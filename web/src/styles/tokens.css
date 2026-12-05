@@ -1,0 +1,824 @@
+@import "tailwindcss";
+
+/*
+ * BuyLens Design Tokens — Optical Stone + Mineral Pigment + Glisse Liquid Glass
+ *
+ * Principles (ui-craft + Glisse):
+ * - Cool-neutral studio stone keeps garment photography colors true.
+ * - Distinct mineral pigments never merge CTA, focus ring, info, PASS, WARN, REJECT.
+ * - Floating chrome uses real Glisse refraction over subtle ambient wash + scrolling ledger content.
+ * - Dense price/size tables remain solid matte surfaces for 5-second scan clarity.
+ * - Full 3-axis accessibility downgrade: reduced-transparency, high-contrast, reduced-motion.
+ */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* 12-Step Neutral Role Mapping (Cool Architectural Stone) */
+  --bg-canvas: #f1f2f4;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: rgba(255, 255, 255, 0.84);
+  --bg-subtle: #ebedf0;
+  --bg-hover: #e2e5e9;
+  --bg-active: #d7dbe1;
+
+  --border-subtle: rgba(20, 22, 26, 0.08);
+  --border-default: rgba(20, 22, 26, 0.14);
+  --border-strong: rgba(20, 22, 26, 0.25);
+
+  --fg-primary: #131519;
+  --fg-secondary: #484d56;
+  --fg-muted: #626873;
+
+  /* Distinct Mineral Pigment Semantics */
+  --cta-bg: #15181e;
+  --cta-hover: #262b35;
+  --cta-fg: #ffffff;
+
+  --focus-ring: #355999; /* Lapis */
+
+  --info-bg: #eaf3f7;    /* Prussian */
+  --info-border: #b3d2e1;
+  --info-fg: #155673;
+  --info-solid: #1e6b8e;
+
+  --pass-bg: #e7f5ef;    /* Malachite */
+  --pass-border: #a7d7c3;
+  --pass-fg: #0d5a43;
+  --pass-solid: #147a5e;
+
+  --warn-bg: #faf2dd;    /* Gamboge / Ochre */
+  --warn-border: #e4ca85;
+  --warn-fg: #704a06;
+  --warn-solid: #b7861b;
+
+  --reject-bg: #fcebeb;  /* Cinnabar */
+  --reject-border: #ebb5b1;
+  --reject-fg: #8c2018;
+  --reject-solid: #ba3327;
+
+  /* Typography */
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Modular Scale (1.20–1.25 ratio, base 14px) */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+
+  /* Concentric Radii */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  /* Single Top-Light Source Color-Matched Layered Shadows (Josh W. Comeau) */
+  --shadow-color: 220deg 14% 52%;
+  --shadow-sm:
+    0 1px 2px hsl(var(--shadow-color) / 0.10),
+    0 2px 6px hsl(var(--shadow-color) / 0.06);
+  --shadow-md:
+    0 1px 2px hsl(var(--shadow-color) / 0.10),
+    0 6px 16px hsl(var(--shadow-color) / 0.10),
+    0 14px 32px hsl(var(--shadow-color) / 0.08);
+  --shadow-drawer:
+    0 1px 2px hsl(var(--shadow-color) / 0.10),
+    -8px 0 24px hsl(var(--shadow-color) / 0.12),
+    -20px 0 56px hsl(var(--shadow-color) / 0.12);
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+
+  /* Motion */
+  --ease-out-quart: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 140ms;
+  --dur-med: 220ms;
+
+  /* Subtle daylight optical wash so floating glass carries real tonal depth (zero AI neon!) */
+  --canvas-wash:
+    radial-gradient(1200px 420px at 14% -6%, rgba(255, 255, 255, 0.92), transparent 62%),
+    radial-gradient(900px 380px at 88% -8%, rgba(206, 221, 229, 0.42), transparent 58%),
+    radial-gradient(900px 460px at 52% 105%, rgba(213, 224, 218, 0.28), transparent 62%);
+  --top-scrim: linear-gradient(
+    to bottom,
+    rgba(241, 242, 244, 0.88) 0%,
+    rgba(241, 242, 244, 0.56) 58%,
+    rgba(241, 242, 244, 0) 100%
+  );
+  --drawer-glass: rgba(252, 253, 254, 0.88);
+  --popover-glass: rgba(252, 253, 254, 0.90);
+
+  /* Glisse Liquid Glass Token Alignment */
+  --lg-corner-shape: squircle;
+  --lg-foreground: var(--fg-primary);
+  --lg-muted: var(--fg-secondary);
+  --lg-fill: var(--cta-bg);
+  --lg-on: var(--pass-solid);
+  --lg-destructive: var(--reject-solid);
+  --lg-ring: var(--focus-ring);
+  --lg-glass: rgba(255, 255, 255, 0.66);
+  --lg-glass-active: rgba(235, 238, 242, 0.88);
+  --lg-field-glass: rgba(255, 255, 255, 0.62);
+  --lg-field-glass-active: rgba(235, 238, 242, 0.88);
+  --lg-field-outline: rgba(20, 22, 26, 0.10);
+  --lg-field-shade: rgba(20, 22, 26, 0.06);
+  --lg-surface: rgba(252, 252, 253, 0.88);
+  --lg-surface-edge: rgba(20, 22, 26, 0.09);
+  --lg-segment-track: rgba(20, 22, 26, 0.075);
+  --lg-segment-thumb: #ffffff;
+  --lg-segment-label: var(--fg-primary);
+  --lg-edge: rgba(20, 22, 26, 0.09);
+  --lg-drop: rgba(20, 22, 26, 0.07);
+  --lg-shadow: rgba(20, 22, 30, 0.14);
+  --lg-placeholder: rgba(72, 77, 86, 0.72);
+  --lg-separator: rgba(20, 22, 26, 0.10);
+  --lg-hover: rgba(20, 22, 26, 0.055);
+  --lg-selection: rgba(20, 22, 26, 0.09);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #0d0f12;
+  --bg-surface: #15181d;
+  --bg-surface-elevated: rgba(28, 32, 39, 0.84);
+  --bg-subtle: #1c2027;
+  --bg-hover: #242932;
+  --bg-active: #2c333f;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.24);
+
+  --fg-primary: #f1f3f6;
+  --fg-secondary: #a6acb8;
+  --fg-muted: #828996;
+
+  --cta-bg: #eef0f4;
+  --cta-hover: #ffffff;
+  --cta-fg: #111317;
+
+  --focus-ring: #7fa3e8;
+
+  --info-bg: #132530;
+  --info-border: #244b61;
+  --info-fg: #8bc6e0;
+  --info-solid: #2a82a9;
+
+  --pass-bg: #0f251e;
+  --pass-border: #1e4e3f;
+  --pass-fg: #7ad5b7;
+  --pass-solid: #1b9371;
+
+  --warn-bg: #292111;
+  --warn-border: #54441d;
+  --warn-fg: #eccb74;
+  --warn-solid: #c99828;
+
+  --reject-bg: #2d1413;
+  --reject-border: #5e2926;
+  --reject-fg: #f3a19a;
+  --reject-solid: #cf4438;
+
+  /* Dark mode elevates by surface luminance + specular top rim */
+  --shadow-color: 220deg 40% 2%;
+  --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --shadow-md:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-drawer:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    -16px 0 48px rgba(0, 0, 0, 0.62);
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --canvas-wash:
+    radial-gradient(1100px 380px at 18% -10%, rgba(255, 255, 255, 0.045), transparent 60%),
+    radial-gradient(860px 360px at 86% -8%, rgba(42, 130, 169, 0.09), transparent 58%),
+    radial-gradient(900px 420px at 50% 108%, rgba(27, 147, 113, 0.06), transparent 62%);
+  --top-scrim: linear-gradient(
+    to bottom,
+    rgba(13, 15, 18, 0.88) 0%,
+    rgba(13, 15, 18, 0.56) 58%,
+    rgba(13, 15, 18, 0) 100%
+  );
+  --drawer-glass: rgba(22, 25, 31, 0.88);
+  --popover-glass: rgba(27, 31, 38, 0.92);
+
+  /* Glisse Liquid Glass Dark Alignment */
+  --lg-foreground: var(--fg-primary);
+  --lg-muted: var(--fg-secondary);
+  --lg-fill: var(--cta-bg);
+  --lg-on: var(--pass-solid);
+  --lg-destructive: var(--reject-solid);
+  --lg-ring: var(--focus-ring);
+  --lg-glass: rgba(34, 38, 46, 0.68);
+  --lg-glass-active: rgba(54, 60, 72, 0.78);
+  --lg-field-glass: rgba(46, 51, 61, 0.58);
+  --lg-field-glass-active: rgba(66, 73, 86, 0.74);
+  --lg-field-outline: rgba(255, 255, 255, 0.12);
+  --lg-field-shade: rgba(0, 0, 0, 0.35);
+  --lg-surface: rgba(24, 27, 33, 0.88);
+  --lg-surface-edge: rgba(255, 255, 255, 0.12);
+  --lg-segment-track: rgba(255, 255, 255, 0.06);
+  --lg-segment-thumb: rgba(235, 239, 246, 0.19);
+  --lg-segment-label: var(--fg-primary);
+  --lg-edge: rgba(255, 255, 255, 0.10);
+  --lg-drop: rgba(0, 0, 0, 0.35);
+  --lg-shadow: rgba(0, 0, 0, 0.52);
+  --lg-placeholder: rgba(166, 172, 184, 0.72);
+  --lg-separator: rgba(255, 255, 255, 0.11);
+  --lg-hover: rgba(255, 255, 255, 0.08);
+  --lg-selection: rgba(255, 255, 255, 0.13);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--fg-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    font-kerning: normal;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+    line-height: 1.25;
+    font-weight: 600;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [role="button"]:focus-visible,
+  [role="combobox"]:focus-visible,
+  [role="option"]:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================
+ * Glisse Optical & Typographic Harmonization (unlayered to align cleanly)
+ * ============================================================ */
+
+/* Preserve dark high-contrast text on bright porcelain filled primary CTA in dark mode */
+[data-theme="dark"] .lg-button[data-variant="filled"]:not([data-tint]):not([data-destructive]) {
+  color: var(--cta-fg);
+}
+[data-theme="dark"] .lg-button[data-variant="filled"]:not([data-tint]):not([data-destructive]) > svg {
+  color: var(--cta-fg);
+}
+
+/* Proportional stroke icon sizes inside Glisse controls */
+.lg-button[data-size="sm"] {
+  gap: 5px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.lg-button[data-size="sm"][data-icon] {
+  padding-left: 9px;
+}
+.lg-button[data-size="sm"][data-icon="only"] {
+  padding: 0;
+}
+.lg-button[data-size="sm"] > svg {
+  width: 13px;
+  height: 13px;
+}
+
+.lg-button[data-size="md"] {
+  gap: 6px;
+  padding: 0 13px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.lg-button[data-size="md"][data-icon] {
+  padding-left: 11px;
+}
+.lg-button[data-size="md"][data-icon="only"] {
+  padding: 0;
+}
+.lg-button[data-size="md"] > svg {
+  width: 15px;
+  height: 15px;
+}
+
+.lg-button[data-size="lg"] {
+  gap: 7px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.lg-button[data-size="lg"] > svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Clean keyboard focus ring using BuyLens Lapis */
+.lg-button:focus-visible,
+.lg-tab:focus-visible,
+.lg-switch:focus-visible,
+.lg-menu-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* TabBar & SegmentedControl crisp CJK alignment */
+.bl-nav-tabbar {
+  --lg-tab-width: 98px;
+  --lg-tab-height: 32px;
+  --lg-tab-inset: 3px;
+}
+.bl-nav-tabbar .lg-tab,
+.bl-nav-tabbar .lg-tab-copy {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+}
+.bl-nav-tabbar .lg-tab[data-selected],
+.bl-nav-tabbar .lg-tab-copy[data-selected] {
+  font-weight: 600;
+}
+
+.bl-mobile-tabbar {
+  --lg-tab-width: 98px;
+  --lg-tab-inset: 4px;
+}
+.bl-mobile-tabbar .lg-tab-icon > svg {
+  width: 19px;
+  height: 19px;
+}
+.bl-mobile-tabbar .lg-tab-text {
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+/* Compact mobile buttons to give generous room on 375px viewports */
+@media (max-width: 639px) {
+  .bl-header-cta.lg-button[data-size="md"] {
+    height: 30px;
+    padding: 0 10px 0 8px;
+    gap: 4px;
+    font-size: 12.5px;
+  }
+  .bl-header-icon.lg-button[data-size="md"][data-icon="only"] {
+    width: 30px;
+    height: 30px;
+  }
+  .bl-header-member.bl-select-trigger {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 12px;
+    max-width: 100px;
+  }
+}
+
+.bl-filter-segmented {
+  --lg-tab-width: 84px;
+  --lg-tab-height: 32px;
+}
+.bl-filter-segmented .lg-tab,
+.bl-filter-segmented .lg-tab-copy {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 480px) {
+  .bl-filter-segmented {
+    --lg-tab-width: 76px;
+  }
+}
+@media (max-width: 360px) {
+  .bl-filter-segmented {
+    --lg-tab-width: 72px;
+  }
+}
+
+.bl-mode-segmented {
+  --lg-tab-width: 108px;
+  --lg-tab-height: 30px;
+}
+.bl-mode-segmented .lg-tab,
+.bl-mode-segmented .lg-tab-copy {
+  font-size: 12px;
+}
+
+/* Glisse Modal / Dialog sizing overrides */
+.bl-new-audit-modal {
+  --lg-modal-width: 680px;
+  --lg-modal-radius: 22px;
+}
+.bl-new-audit-modal .lg-modal-body {
+  padding: 64px 22px 20px;
+}
+.bl-new-audit-modal .lg-modal-footer {
+  padding: 12px 22px 18px;
+  border-top: 1px solid var(--border-subtle);
+  align-items: center;
+  justify-content: space-between;
+}
+.bl-confirm-dialog {
+  --lg-dialog-width: 360px;
+  --lg-dialog-radius: 26px;
+}
+.bl-confirm-dialog .lg-dialog-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.bl-confirm-dialog .lg-dialog-description {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fg-secondary);
+}
+
+/* Glisse Input & SearchField sizing (override Glisse default intrinsic width) */
+.bl-field-full,
+.bl-field-full.lg-input {
+  display: flex;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+}
+.bl-field-full.lg-input > input {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+}
+.bl-search-field,
+.bl-search-field.lg-input {
+  width: 224px;
+  max-width: 100%;
+}
+@media (max-width: 639px) {
+  .bl-search-field,
+  .bl-search-field.lg-input {
+    display: flex;
+    width: 100%;
+  }
+}
+
+/* ============================================================
+ * BuyLens Architectural Surfaces & Utilities
+ * ============================================================ */
+
+.bl-backdrop-wash {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--canvas-wash);
+}
+
+.bl-top-scrim {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 82px;
+  z-index: 25;
+  pointer-events: none;
+  background: var(--top-scrim);
+  -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 45%, transparent 100%);
+}
+
+/* Matte studio panel (solid surface — never nest glass or cards inside cards) */
+.bl-panel {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  corner-shape: var(--lg-corner-shape, round);
+}
+
+/* Floating translucent inspector drawer (macOS Tahoe sheet) */
+.bl-drawer-shell {
+  background-color: var(--drawer-glass);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-drawer);
+  -webkit-backdrop-filter: blur(28px) saturate(1.75);
+  backdrop-filter: blur(28px) saturate(1.75);
+  corner-shape: var(--lg-corner-shape, round);
+}
+
+.bl-drawer-header {
+  background-color: color-mix(in srgb, var(--bg-surface) 74%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  backdrop-filter: blur(18px) saturate(1.6);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Custom Liquid Glass Select Popover (Top-Layer popover="manual" safe above <dialog>) */
+.bl-popover-surface {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  pointer-events: auto;
+  background-color: var(--popover-glass);
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  color: var(--fg-primary);
+  box-shadow: var(--shadow-md);
+  -webkit-backdrop-filter: blur(24px) saturate(1.85);
+  backdrop-filter: blur(24px) saturate(1.85);
+  corner-shape: var(--lg-corner-shape, round);
+  scrollbar-width: thin;
+  animation: popoverPopIn 145ms var(--ease-out-quart) both;
+}
+.bl-popover-surface::backdrop {
+  background: transparent;
+  pointer-events: none;
+}
+
+.bl-thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-default) transparent;
+}
+
+.bl-select-trigger {
+  background-color: var(--lg-field-glass);
+  border: 1px solid var(--border-default);
+  color: var(--fg-primary);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 1px 2px var(--lg-drop);
+  -webkit-backdrop-filter: blur(10px) saturate(1.6);
+  backdrop-filter: blur(10px) saturate(1.6);
+  transition:
+    transform var(--dur-fast) var(--ease-out-quart),
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
+  touch-action: manipulation;
+}
+[data-theme="dark"] .bl-select-trigger {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.35);
+}
+.bl-select-trigger:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Textarea harmonized with Glisse fields */
+.bl-textarea {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  color: var(--fg-primary);
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+.bl-textarea:focus {
+  background-color: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+/* Crisp form inputs when raw semantic border needed */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-code {
+  font-family: var(--font-mono);
+}
+
+/* Tactile micro-press feedback (no transition: all!) */
+.btn-press {
+  transition:
+    transform var(--dur-fast) var(--ease-out-quart),
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    opacity var(--dur-fast) ease;
+  touch-action: manipulation;
+}
+.btn-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Icon crossfade with subtle 2px blur bridge (motion-and-craft Recipe 4) */
+@keyframes iconBlurSwap {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: scale(1);
+  }
+}
+.animate-icon-swap {
+  animation: iconBlurSwap 160ms var(--ease-out-quart);
+}
+
+/* Origin-aware Popover / Drawer / Modal / Toast entrances */
+@keyframes popoverPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes panelSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(22px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes backdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-drawer {
+  animation: panelSlideIn 240ms var(--ease-drawer);
+}
+
+.animate-toast {
+  animation: toastSlideIn 200ms var(--ease-out-quart);
+}
+
+.animate-backdrop {
+  animation: backdropFadeIn 160ms var(--ease-out-quart);
+}
+
+/* Smooth chevron indicator for <details> disclosures */
+details.bl-disclosure > summary {
+  list-style: none;
+}
+details.bl-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+details.bl-disclosure > summary .bl-chevron {
+  transition: transform 160ms var(--ease-out-quart);
+}
+details.bl-disclosure[open] > summary .bl-chevron {
+  transform: rotate(90deg);
+}
+
+/* Dim pure-white product screenshots slightly in dark mode to prevent glare */
+[data-theme="dark"] .evidence-img {
+  filter: brightness(0.92) contrast(1.02);
+}
+
+/* Hover guard for touch devices */
+@media (hover: hover) and (pointer: fine) {
+  .ledger-row {
+    transition: background-color var(--dur-fast) ease;
+  }
+  .ledger-row:hover {
+    background-color: color-mix(in srgb, var(--bg-subtle) 64%, transparent);
+  }
+  .bl-select-trigger:hover:not(:disabled) {
+    background-color: var(--lg-field-glass-active);
+    border-color: var(--border-strong);
+  }
+  .bl-metric-btn {
+    transition: background-color var(--dur-fast) ease;
+  }
+  .bl-metric-btn:hover {
+    background-color: color-mix(in srgb, var(--bg-subtle) 70%, transparent);
+  }
+  .bl-option-row:hover:not([aria-disabled="true"]) {
+    background-color: var(--lg-hover);
+  }
+}
+
+/* Safe area helper for floating iOS-style mobile tab bar */
+.bl-mobile-dock {
+  bottom: max(12px, env(safe-area-inset-bottom, 12px));
+}
+
+/* Mobile inputs >= 16px to prevent auto-zoom */
+@media (max-width: 767px) {
+  input:not([type="file"]):not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* ============================================================
+ * Three-Axis Accessibility Automatic Downgrade (Glisse + ui-craft)
+ * ============================================================ */
+
+/* 1. Reduced Transparency -> crisp opaque surfaces */
+@media (prefers-reduced-transparency: reduce) {
+  .bl-drawer-shell,
+  .bl-drawer-header,
+  .bl-popover-surface,
+  .bl-select-trigger {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--bg-surface);
+  }
+  .bl-top-scrim {
+    background: var(--bg-canvas);
+  }
+}
+
+/* 2. High Contrast -> opaque solid borders and stronger contrast */
+@media (prefers-contrast: more) {
+  :root,
+  [data-theme="light"] {
+    --border-subtle: rgba(20, 22, 26, 0.28);
+    --border-default: rgba(20, 22, 26, 0.45);
+    --border-strong: #131519;
+  }
+  [data-theme="dark"] {
+    --border-subtle: rgba(255, 255, 255, 0.26);
+    --border-default: rgba(255, 255, 255, 0.42);
+    --border-strong: #ffffff;
+  }
+  .bl-drawer-shell,
+  .bl-drawer-header,
+  .bl-popover-surface,
+  .bl-select-trigger {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--bg-surface);
+  }
+}
+
+/* 3. Reduced Motion -> pure instant/opacity fallback, never stuck invisible */
+@media (prefers-reduced-motion: reduce) {
+  .animate-drawer,
+  .animate-toast,
+  .animate-backdrop,
+  .animate-icon-swap,
+  .bl-popover-surface {
+    animation: none;
+  }
+  .btn-press,
+  .ledger-row,
+  .bl-select-trigger,
+  .bl-metric-btn,
+  details.bl-disclosure > summary .bl-chevron {
+    transition: none;
+  }
+  .btn-press:active:not(:disabled),
+  .bl-select-trigger:active:not(:disabled) {
+    transform: none;
+  }
+}

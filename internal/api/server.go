@@ -1,0 +1,326 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	"buylens/internal/mechanism/config"
+	"buylens/internal/mechanism/engine"
+	"buylens/internal/mechanism/imgproc"
+	"buylens/internal/mechanism/jobs"
+	"buylens/internal/mechanism/store"
+	"buylens/internal/policy/llm"
+)
+
+const AppVersion = "0.1.0"
+
+// Server exposes BuyLens REST + SSE APIs and optionally serves the built Web UI.
+type Server struct {
+	cfg        *config.Manager
+	store      *store.Store
+	jobs       *jobs.Manager
+	router     *llm.Router
+	localToken string
+	webFS      fs.FS
+	mux        *http.ServeMux
+}
+
+func NewServer(cfg *config.Manager, st *store.Store, jm *jobs.Manager, rtr *llm.Router, localToken string, webFS fs.FS) *Server {
+	s := &Server{
+		cfg:        cfg,
+		store:      st,
+		jobs:       jm,
+		router:     rtr,
+		localToken: localToken,
+		webFS:      webFS,
+		mux:        http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.withSecurity(s.mux)
+}
+
+func (s *Server) registerRoutes() {
+	// Health & local session bootstrap
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
+
+	// Profiles CRUD & NL HITL editing
+	s.mux.HandleFunc("GET /api/profiles", s.handleListProfiles)
+	s.mux.HandleFunc("GET /api/profiles/template", s.handleProfileTemplate)
+	s.mux.HandleFunc("GET /api/profiles/{id}", s.handleGetProfile)
+	s.mux.HandleFunc("POST /api/profiles/{id}/activate", s.handleActivateProfile)
+	s.mux.HandleFunc("POST /api/profiles/nl-draft", s.handleProfileNLDraft)
+	s.mux.HandleFunc("POST /api/profiles/preview-diff", s.handleProfilePreviewDiff)
+	s.mux.HandleFunc("PUT /api/profiles/{id}", s.handleSaveProfile)
+	s.mux.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
+
+	// Global rules
+	s.mux.HandleFunc("GET /api/rules", s.handleGetRules)
+	s.mux.HandleFunc("PUT /api/rules", s.handleSaveRules)
+
+	// Model router
+	s.mux.HandleFunc("GET /api/models", s.handleGetModels)
+	s.mux.HandleFunc("PUT /api/models/slots", s.handleUpdateSlots)
+	s.mux.HandleFunc("PUT /api/models/providers/{id}", s.handleUpdateProvider)
+	s.mux.HandleFunc("POST /api/models/providers/{id}/ping", s.handlePingProvider)
+
+	// Audits, SSE streaming, abort, supplemental re-audit, slices
+	s.mux.HandleFunc("GET /api/audits", s.handleListAudits)
+	s.mux.HandleFunc("POST /api/audits", s.handleCreateAudit)
+	s.mux.HandleFunc("GET /api/audits/{id}", s.handleGetAudit)
+	s.mux.HandleFunc("GET /api/audits/{id}/stream", s.handleStreamAudit)
+	s.mux.HandleFunc("POST /api/audits/{id}/abort", s.handleAbortAudit)
+	s.mux.HandleFunc("POST /api/audits/{id}/reaudit", s.handleReaudit)
+	s.mux.HandleFunc("PATCH /api/audits/{id}", s.handlePatchAudit)
+	s.mux.HandleFunc("DELETE /api/audits/{id}", s.handleDeleteAudit)
+	s.mux.HandleFunc("GET /api/audits/{id}/slices/{filename}", s.handleServeSlice)
+
+	// Traces
+	s.mux.HandleFunc("GET /api/traces", s.handleListTraces)
+
+	// Built Web UI static handler (SPA fallback)
+	s.mux.HandleFunc("/", s.handleStaticUI)
+}
+
+func (s *Server) runAuditPipeline(
+	ctx context.Context,
+	rep *jobs.Reporter,
+	runID string,
+	rawImages []imgproc.RawImage,
+	existingSlices []imgproc.ProcessedSlice,
+	input store.RawInputSnapshot,
+	profile config.Profile,
+	providerOverride string,
+	skipBuyerNote bool,
+) error {
+	start := time.Now()
+	sliceDir := s.store.SliceDir(runID)
+
+	// Stage 1: Pure-Go image slicing & dedupe
+	allSlices := make([]imgproc.ProcessedSlice, len(existingSlices))
+	copy(allSlices, existingSlices)
+	var stats imgproc.Stats
+	if len(rawImages) > 0 {
+		if err := rep.Update(store.StatusSlicing, fmt.Sprintf("正在解码、去重与切片 %d 张详情图片…", len(rawImages)), nil); err != nil {
+			return err
+		}
+		opts := imgproc.DefaultOptions()
+		opts.StartIndex = len(existingSlices)
+		remaining := opts.MaxSlices - len(existingSlices)
+		if remaining <= 0 {
+			remaining = 4 // allow up to 4 supplemental tag/size screenshots
+		}
+		opts.MaxSlices = remaining
+
+		newSlices, st, err := imgproc.ProcessImages(rawImages, sliceDir, opts)
+		if err != nil {
+			return err
+		}
+		stats = st
+		allSlices = append(allSlices, newSlices...)
+		msg := fmt.Sprintf("切片完成 · 输出 %d 张（累计 %d 张", len(newSlices), len(allSlices))
+		if st.SkippedDupes > 0 {
+			msg += fmt.Sprintf("，去重 %d", st.SkippedDupes)
+		}
+		if st.SkippedTiny > 0 {
+			msg += fmt.Sprintf("，过滤小图标 %d", st.SkippedTiny)
+		}
+		if st.SkippedAVIF > 0 {
+			msg += fmt.Sprintf("，跳过未转码 AVIF %d（请用扩展采集或截图粘贴）", st.SkippedAVIF)
+		}
+		if st.TruncatedSlices > 0 {
+			msg += fmt.Sprintf("，超出上限截断 %d（已优先保留洗标/尺码/框选）", st.TruncatedSlices)
+		}
+		msg += "）"
+		if err := rep.Update(store.StatusSlicing, msg, func(r *store.AuditRun) {
+			r.Slices = allSlices
+			r.ImageStats = stats
+		}); err != nil {
+			return err
+		}
+	} else {
+		if err := rep.Update(store.StatusSlicing, fmt.Sprintf("复用已有 %d 张切片，无新图片上传", len(allSlices)), func(r *store.AuditRun) {
+			r.Slices = allSlices
+		}); err != nil {
+			return err
+		}
+	}
+
+	// Stage 2: Multimodal extraction via Role-Based Model Router
+	modelsCfg := s.cfg.ModelsConfig()
+	targetProv := modelsCfg.Slots.VisionExtract
+	if strings.TrimSpace(providerOverride) != "" {
+		targetProv = strings.TrimSpace(providerOverride)
+	}
+	resProv, _ := s.cfg.ResolveProvider(targetProv)
+	if err := rep.Update(store.StatusExtracting, fmt.Sprintf("视觉抽取中 · %s (%s) · 识别水洗标、尺码表与优惠规则…", resProv.ID, defaultStr(resProv.Model, resProv.Config.Driver)), func(r *store.AuditRun) {
+		r.ProviderUsed = resProv.ID
+		r.ModelUsed = resProv.Model
+	}); err != nil {
+		return err
+	}
+
+	extRes, err := s.router.ExtractProduct(ctx, runID, input, allSlices, sliceDir, providerOverride)
+	if err != nil {
+		return err
+	}
+
+	// Stage 3: 100% Deterministic rules & net-price engine
+	rules, _ := s.cfg.GlobalRules()
+	if err := rep.Update(store.StatusAuditing, fmt.Sprintf("确定性精算中 · 按「%s」档案核对红牌、净价与平铺尺码…", profile.ProfileMeta.DisplayName), func(r *store.AuditRun) {
+		r.Extracted = &extRes.Product
+		r.ProviderUsed = extRes.ProviderID
+		r.ModelUsed = extRes.Model
+		if extRes.TraceID != "" {
+			r.TraceIDs = append(r.TraceIDs, extRes.TraceID)
+		}
+	}); err != nil {
+		return err
+	}
+
+	report := engine.Evaluate(extRes.Product, rules, profile)
+
+	// Optional grounded 1-line buyer note (graceful degradation: never fails or alters verdict).
+	var noteTraceID string
+	if !skipBuyerNote && ctx.Err() == nil {
+		noteOverride := providerOverride
+		noteCtx, nCancel := context.WithTimeout(ctx, 40*time.Second)
+		if noteRes, nerr := s.router.SynthesizeBuyerNote(noteCtx, runID, report, profile, noteOverride); nerr == nil {
+			report.BuyerNote = strings.TrimSpace(noteRes.BuyerNote)
+			report.StyleMatchNote = strings.TrimSpace(noteRes.StyleMatchNote)
+			noteTraceID = noteRes.TraceID
+		}
+		nCancel()
+	}
+
+	elapsed := time.Since(start).Milliseconds()
+	summaryMsg := fmt.Sprintf("审计完成 · %s · 核对 %d 条规则 · 耗时 %.1f s", report.Verdict, report.RuleChecksCount, float64(elapsed)/1000.0)
+	return rep.Update(store.StatusCompleted, summaryMsg, func(r *store.AuditRun) {
+		r.Report = &report
+		if r.MemberReports == nil {
+			r.MemberReports = make(map[string]engine.AuditReport)
+		}
+		r.MemberReports[profile.ProfileMeta.ID] = report
+		r.DurationMS = elapsed
+		r.Error = ""
+		r.ErrorHint = ""
+		if noteTraceID != "" {
+			r.TraceIDs = append(r.TraceIDs, noteTraceID)
+		}
+	})
+}
+
+func (s *Server) handleStaticUI(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "API 路由不存在", "")
+		return
+	}
+	if s.webFS == nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>BuyLens API</title></head><body style="font-family:system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;line-height:1.6"><h1>BuyLens 本地服务已运行</h1><p>未检测到 <code>web/dist</code> 构建产物。请先执行 <code>pnpm --dir web build</code>，或在开发模式运行 <code>pnpm --dir web dev</code>。</p><p>健康检查：<a href="/api/health">/api/health</a></p></body></html>`)
+		return
+	}
+
+	cleanPath := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if cleanPath == "" || cleanPath == "." {
+		cleanPath = "index.html"
+	}
+	f, err := s.webFS.Open(cleanPath)
+	if err != nil {
+		// SPA fallback to index.html
+		cleanPath = "index.html"
+		f, err = s.webFS.Open(cleanPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	info, statErr := f.Stat()
+	_ = f.Close()
+	if statErr != nil || info.IsDir() {
+		cleanPath = "index.html"
+	}
+	data, err := fs.ReadFile(s.webFS, cleanPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case strings.HasSuffix(cleanPath, ".html"):
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	case strings.HasSuffix(cleanPath, ".js") || strings.HasSuffix(cleanPath, ".mjs"):
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	case strings.HasSuffix(cleanPath, ".css"):
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case strings.HasSuffix(cleanPath, ".svg"):
+		w.Header().Set("Content-Type", "image/svg+xml")
+	case strings.HasSuffix(cleanPath, ".png"):
+		w.Header().Set("Content-Type", "image/png")
+	case strings.HasSuffix(cleanPath, ".ico"):
+		w.Header().Set("Content-Type", "image/x-icon")
+	case strings.HasSuffix(cleanPath, ".woff2"):
+		w.Header().Set("Content-Type", "font/woff2")
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+type apiError struct {
+	Error   string                   `json:"error"`
+	Code    string                   `json:"code"`
+	Hint    string                   `json:"hint,omitempty"`
+	Details []config.ValidationError `json:"details,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg, hint string) {
+	writeJSON(w, status, apiError{
+		Error: store.RedactSecrets(msg),
+		Code:  code,
+		Hint:  hint,
+	})
+}
+
+func writeConfigError(w http.ResponseWriter, err error) {
+	var vf config.ValidationFailedError
+	if errors.As(err, &vf) {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:   "配置校验失败，请修正以下字段",
+			Code:    "VALIDATION_FAILED",
+			Details: vf.Errors,
+		})
+		return
+	}
+	if errors.Is(err, config.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "目标配置不存在", "")
+		return
+	}
+	if errors.Is(err, config.ErrLastProfile) {
+		writeError(w, http.StatusBadRequest, "LAST_PROFILE", "至少保留 1 份家庭成员档案，无法删除最后一份", "")
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "CONFIG_ERROR", err.Error(), "")
+}
+
+func defaultStr(v, fb string) string {
+	if strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return fb
+}

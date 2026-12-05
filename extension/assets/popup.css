@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+/*
+ * BuyLens Side Panel Extension — Harmonized Optical Stone + Liquid Glass Tokens
+ * Shares the exact mineral pigment semantic palette and 3-axis a11y downgrades with web/.
+ */
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #f1f2f4;
+  --bg-surface: #ffffff;
+  --bg-glass: rgba(255, 255, 255, 0.72);
+  --bg-subtle: #ebedf0;
+  --bg-hover: #e2e5e9;
+  --border-subtle: rgba(20, 22, 26, 0.08);
+  --border-default: rgba(20, 22, 26, 0.14);
+  --fg-primary: #131519;
+  --fg-secondary: #484d56;
+  --fg-muted: #626873;
+  --cta-bg: #15181e;
+  --cta-fg: #ffffff;
+  --focus-ring: #355999;
+  --pass-bg: #e7f5ef;
+  --pass-border: #a7d7c3;
+  --pass-fg: #0d5a43;
+  --pass-solid: #147a5e;
+  --warn-bg: #faf2dd;
+  --warn-border: #e4ca85;
+  --warn-fg: #704a06;
+  --warn-solid: #b7861b;
+  --reject-bg: #fcebeb;
+  --reject-border: #ebb5b1;
+  --reject-fg: #8c2018;
+  --reject-solid: #ba3327;
+  --info-bg: #eaf3f7;
+  --info-border: #b3d2e1;
+  --info-fg: #155673;
+  --canvas-wash:
+    radial-gradient(500px 260px at 10% -6%, rgba(255, 255, 255, 0.9), transparent 65%),
+    radial-gradient(420px 240px at 95% -4%, rgba(206, 221, 229, 0.36), transparent 60%);
+  --shadow-sm: 0 1px 2px rgba(20, 22, 26, 0.06), 0 2px 6px rgba(20, 22, 26, 0.04);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg-canvas: #0d0f12;
+    --bg-surface: #15181d;
+    --bg-glass: rgba(28, 32, 39, 0.72);
+    --bg-subtle: #1c2027;
+    --bg-hover: #242932;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-default: rgba(255, 255, 255, 0.15);
+    --fg-primary: #f1f3f6;
+    --fg-secondary: #a6acb8;
+    --fg-muted: #828996;
+    --cta-bg: #eef0f4;
+    --cta-fg: #111317;
+    --focus-ring: #7fa3e8;
+    --pass-bg: #0f251e;
+    --pass-border: #1e4e3f;
+    --pass-fg: #7ad5b7;
+    --pass-solid: #1b9371;
+    --warn-bg: #292111;
+    --warn-border: #54441d;
+    --warn-fg: #eccb74;
+    --warn-solid: #c99828;
+    --reject-bg: #2d1413;
+    --reject-border: #5e2926;
+    --reject-fg: #f3a19a;
+    --reject-solid: #cf4438;
+    --info-bg: #132530;
+    --info-border: #244b61;
+    --info-fg: #8bc6e0;
+    --canvas-wash:
+      radial-gradient(480px 240px at 14% -8%, rgba(255, 255, 255, 0.04), transparent 62%),
+      radial-gradient(420px 220px at 92% -4%, rgba(42, 130, 169, 0.09), transparent 60%);
+    --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+}
+
+html,
+body {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  background-image: var(--canvas-wash);
+  background-attachment: fixed;
+  color: var(--fg-primary);
+  font-family: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+header.sticky {
+  background-color: var(--bg-glass) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.7);
+  backdrop-filter: blur(18px) saturate(1.7);
+}
+
+.rounded-xl,
+.rounded-lg {
+  corner-shape: squircle;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.btn-press {
+  transition:
+    transform 130ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 130ms ease,
+    border-color 130ms ease,
+    opacity 130ms ease;
+  touch-action: manipulation;
+}
+.btn-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  header.sticky {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--bg-surface) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-press {
+    transition: none;
+  }
+  .btn-press:active:not(:disabled) {
+    transform: none;
+  }
+}

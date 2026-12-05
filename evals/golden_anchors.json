@@ -1,0 +1,789 @@
+[
+  {
+    "id": "01_wool_concept_2_8pct_no_basket",
+    "description": "标题宣称绵羊毛实测 2.8% -> 红牌；无真实购物篮时默认收起估算凑单价",
+    "profile_id": "me",
+    "extracted": {
+      "title": "冬季加厚绵羊毛双褶垂感宽直筒西裤男",
+      "platform": "tmall",
+      "category": "pants",
+      "color_or_sku": "炭黑色 / L",
+      "pricing": {
+        "quote_stage": "detail_display",
+        "listed_price_yuan": 269,
+        "original_strike_price_yuan": 599,
+        "item_discount_yuan": 20,
+        "store_coupon_yuan": 10,
+        "cross_store_threshold_yuan": 300,
+        "cross_store_discount_yuan": 50,
+        "cross_store_repeatable": true,
+        "promo_confidence": "high"
+      },
+      "composition": {
+        "items": [
+          { "name": "聚酯纤维", "percent": 78.2, "part": "shell" },
+          { "name": "粘胶纤维", "percent": 19.0, "part": "shell" },
+          { "name": "绵羊毛", "percent": 2.8, "part": "shell" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "L", "thigh_width_cm": 34.5, "leg_opening_cm": 23.0, "length_cm": 101.0 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "expected_direct_net_cents": 23900,
+    "expected_bundle_applicable": false,
+    "expected_theoretical_hidden": true,
+    "expected_recommended_size": "L",
+    "must_have_codes": ["CONCEPT_ADDITION_WOOL"],
+    "must_have_laundry_contains": ["禁止进烘干机"]
+  },
+  {
+    "id": "02_acetate_concept_4pct",
+    "description": "标题宣称醋纤但实测仅 4.0% -> REJECT",
+    "profile_id": "me",
+    "extracted": {
+      "title": "日系松弛感高级醋纤休闲西裤男",
+      "platform": "taobao",
+      "category": "pants",
+      "pricing": { "quote_stage": "detail_display", "listed_price_yuan": 199, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "聚酯纤维", "percent": 96.0 },
+          { "name": "醋酯纤维", "percent": 4.0 }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.5, "length_cm": 102.0 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "expected_direct_net_cents": 19900,
+    "expected_bundle_applicable": false,
+    "must_have_codes": ["CONCEPT_ADDITION_ACETATE"],
+    "must_have_laundry_contains": ["禁止进烘干机"]
+  },
+  {
+    "id": "03_genuine_wool_35pct_pass",
+    "description": "真澳毛 35% 达标 + 尺码全绿 + 运费险 -> PASS + 禁烘干提醒",
+    "profile_id": "me",
+    "extracted": {
+      "title": "Clean Fit 澳毛混纺双褶宽直筒西裤",
+      "platform": "tmall",
+      "category": "pants",
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 399, "item_discount_yuan": 40, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "美利奴羊毛", "percent": 35.0, "part": "shell" },
+          { "name": "聚酯纤维", "percent": 45.0, "part": "shell" },
+          { "name": "粘胶纤维", "percent": 20.0, "part": "shell" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "L", "thigh_width_cm": 34.0, "leg_opening_cm": 22.8, "length_cm": 101.0 },
+          { "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.4, "length_cm": 102.0 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 35900,
+    "expected_recommended_size": "XL",
+    "must_have_codes": ["MATERIAL_VERIFIED_WOOL", "SIZE_MATCH"],
+    "must_not_have_codes": ["CONCEPT_ADDITION_WOOL"],
+    "must_have_laundry_contains": ["禁止进烘干机"]
+  },
+  {
+    "id": "04_imitation_cashmere_disclosed",
+    "description": "标题明示仿羊绒 -> 仅 WARN 提醒，不误判概念性添加",
+    "profile_id": "me",
+    "extracted": {
+      "title": "冬季保暖仿羊绒纯色针织围巾",
+      "platform": "pdd",
+      "category": "other",
+      "pricing": { "quote_stage": "detail_display", "listed_price_yuan": 39.9, "promo_confidence": "high" },
+      "composition": {
+        "items": [{ "name": "腈纶", "percent": 100.0 }],
+        "confidence": "high"
+      },
+      "size_chart": { "rows": [], "confidence": "high" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_direct_net_cents": 3990,
+    "must_have_codes": ["IMITATION_MATERIAL"],
+    "must_not_have_codes": ["CONCEPT_ADDITION_CASHMERE"]
+  },
+  {
+    "id": "05_wool_title_zero_pct_full_poly",
+    "description": "标题写羊毛但水洗标 100% 聚酯纤维 -> 0% 虚标红牌",
+    "profile_id": "me",
+    "extracted": {
+      "title": "秋冬羊毛呢子阔腿休闲裤",
+      "platform": "pdd",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 89, "promo_confidence": "high" },
+      "composition": {
+        "items": [{ "name": "聚酯纤维", "percent": 100.0 }],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "XL", "thigh_width_cm": 35.0, "leg_opening_cm": 23.0, "length_cm": 101.5 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "must_have_codes": ["CONCEPT_ADDITION_WOOL"]
+  },
+  {
+    "id": "06_wool_title_missing_label_fail_closed",
+    "description": "标题写羊毛但缺失水洗标 -> Fail-Closed 锁定 WARN + 输出补图指引",
+    "profile_id": "me",
+    "extracted": {
+      "title": "秋冬羊毛混纺宽直筒西裤",
+      "platform": "taobao",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 249, "promo_confidence": "high" },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.2, "length_cm": 101.5 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_fail_closed": true,
+    "expect_next_hint": true,
+    "must_have_codes": ["COMPOSITION_MISSING"],
+    "must_not_have_codes": ["CONCEPT_ADDITION_WOOL"]
+  },
+  {
+    "id": "07_pants_thigh_hard_veto",
+    "description": "最大码大腿围 32.8cm < 33.5cm 死线 -> 一票否决 REJECT",
+    "profile_id": "me",
+    "extracted": {
+      "title": "重磅纯棉微磨毛直筒休闲裤",
+      "platform": "jd",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 179, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "棉", "percent": 98.0 },
+          { "name": "氨纶", "percent": 2.0 }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "L", "thigh_width_cm": 31.4, "leg_opening_cm": 22.0, "length_cm": 100.5 },
+          { "size": "XL", "thigh_width_cm": 32.8, "leg_opening_cm": 22.5, "length_cm": 102.0 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "expected_recommended_size": "",
+    "must_have_codes": ["PANTS_THIGH_VETO"]
+  },
+  {
+    "id": "08_pants_thigh_borderline_33_8",
+    "description": "大腿围 33.8cm 介于 33.5 死线与 34.0 理想下限 -> 临界 WARN",
+    "profile_id": "me",
+    "extracted": {
+      "title": "长绒棉酵素水洗休闲直筒裤",
+      "platform": "taobao",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 189, "promo_confidence": "high" },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0 }],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "L", "thigh_width_cm": 33.8, "leg_opening_cm": 22.8, "length_cm": 101.2 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_recommended_size": "L",
+    "must_have_codes": ["SIZE_BORDERLINE"],
+    "must_not_have_codes": ["PANTS_THIGH_VETO"]
+  },
+  {
+    "id": "09_pants_pass_real_basket_320_split",
+    "description": "真实购物篮 A=¥219 + B=¥101 (总计 ¥320 非理想 ¥300) + 退款凭据 -> 精确分摊 ¥184.78",
+    "profile_id": "me",
+    "extracted": {
+      "title": "日系微磨毛垂感双褶宽直筒西裤",
+      "platform": "tmall",
+      "category": "pants",
+      "pricing": {
+        "quote_stage": "cart_subtotal",
+        "listed_price_yuan": 239,
+        "item_discount_yuan": 20,
+        "cross_store_threshold_yuan": 300,
+        "cross_store_discount_yuan": 50,
+        "cross_store_repeatable": true,
+        "has_real_basket": true,
+        "basket_other_items_yuan": 101,
+        "has_refund_evidence": true,
+        "promo_confidence": "high"
+      },
+      "composition": {
+        "items": [
+          { "name": "聚酯纤维", "percent": 68.0, "part": "shell" },
+          { "name": "粘胶纤维", "percent": 29.0, "part": "shell" },
+          { "name": "氨纶", "percent": 3.0, "part": "shell" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "M", "thigh_width_cm": 33.0, "leg_opening_cm": 22.0, "length_cm": 99.5 },
+          { "size": "L", "thigh_width_cm": 34.2, "leg_opening_cm": 22.8, "length_cm": 101.0 },
+          { "size": "XL", "thigh_width_cm": 35.6, "leg_opening_cm": 23.5, "length_cm": 102.0 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 21900,
+    "expected_bundle_net_cents": 18478,
+    "expected_bundle_applicable": true,
+    "expected_recommended_size": "XL",
+    "must_have_codes": ["SIZE_MATCH"]
+  },
+  {
+    "id": "10_pants_circumference_convert",
+    "description": "整圈围度尺码表自动折半并显式 WARN 提示人工复核",
+    "profile_id": "me",
+    "extracted": {
+      "title": "13.5oz 重磅复古水洗宽松牛仔裤",
+      "platform": "taobao",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 229, "promo_confidence": "high" },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0 }],
+        "fabric_weight_oz": 13.5,
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": false,
+        "rows": [
+          { "size": "XL", "thigh_width_cm": 70.0, "leg_opening_cm": 46.0, "length_cm": 101.5 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_recommended_size": "XL",
+    "must_have_codes": ["SIZE_CIRCUMFERENCE_CONVERTED", "SIZE_MATCH"]
+  },
+  {
+    "id": "11_hoodie_heavy_460g_pass_real_basket",
+    "description": "460g 纯棉落肩卫衣 + 实篮 2件8折 + 88VIP 95折 -> PASS",
+    "profile_id": "me",
+    "extracted": {
+      "title": "460g 重磅纯棉落肩连帽卫衣 燕麦米白",
+      "platform": "tmall",
+      "category": "tops_midlayer",
+      "pricing": {
+        "quote_stage": "checkout_preview",
+        "listed_price_yuan": 200,
+        "multi_piece_qty": 2,
+        "multi_piece_discount_rate": 0.8,
+        "member_discount_rate": 0.95,
+        "has_real_basket": true,
+        "has_refund_evidence": true,
+        "promo_confidence": "high"
+      },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0, "part": "shell" }],
+        "fabric_weight_gsm": 460,
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [
+          { "size": "M", "length_cm": 66.0 },
+          { "size": "L", "length_cm": 68.5 },
+          { "size": "XL", "length_cm": 71.0 }
+        ],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 19000,
+    "expected_bundle_net_cents": 15200,
+    "expected_bundle_applicable": true,
+    "expected_recommended_size": "L",
+    "must_have_codes": ["TOPS_WEIGHT_OK", "SIZE_MATCH"]
+  },
+  {
+    "id": "12_hoodie_light_320g_reject",
+    "description": "320g 薄款卫衣低于 420g 硬约束 -> REJECT",
+    "profile_id": "me",
+    "extracted": {
+      "title": "纯色半拉链翻领卫衣男",
+      "platform": "taobao",
+      "category": "tops_midlayer",
+      "pricing": { "listed_price_yuan": 129, "promo_confidence": "high" },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0 }],
+        "fabric_weight_gsm": 320,
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "L", "length_cm": 68.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "must_have_codes": ["TOPS_WEIGHT_LOW"]
+  },
+  {
+    "id": "13_shoe_genuine_leather_qualitative_no_100pct",
+    "description": "头层牛皮德训鞋 -> 定性核验不臆造 100%，缺实篮隐藏凑下一档估算",
+    "profile_id": "me",
+    "extracted": {
+      "title": "复古生胶底头层牛皮德训鞋男",
+      "platform": "jd",
+      "category": "shoes",
+      "pricing": {
+        "quote_stage": "detail_display",
+        "listed_price_yuan": 329,
+        "cross_store_threshold_yuan": 300,
+        "cross_store_discount_yuan": 50,
+        "cross_store_repeatable": true,
+        "promo_confidence": "high"
+      },
+      "composition": {
+        "items": [],
+        "upper_material": "头层牛皮 + 牛反绒拼接",
+        "sole_thickness_cm": 3.4,
+        "confidence": "high"
+      },
+      "size_chart": { "rows": [], "confidence": "high" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 27900,
+    "expected_bundle_applicable": false,
+    "expected_theoretical_hidden": true,
+    "expect_no_qualitative_pct": true,
+    "must_have_codes": ["MATERIAL_VERIFIED", "SHOE_UPPER_OK", "SHOE_SOLE_OK"]
+  },
+  {
+    "id": "14_shoe_pu_banned_reject",
+    "description": "鞋面为超纤革/PU 合成革 -> 命中禁用清单 REJECT",
+    "profile_id": "me",
+    "extracted": {
+      "title": "厚底黑白拼色休闲板鞋男",
+      "platform": "taobao",
+      "category": "shoes",
+      "pricing": { "listed_price_yuan": 149, "promo_confidence": "high" },
+      "composition": {
+        "items": [],
+        "upper_material": "超纤革 / PU",
+        "sole_thickness_cm": 3.5,
+        "confidence": "high"
+      },
+      "size_chart": { "rows": [], "confidence": "high" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "must_have_codes": ["SHOE_UPPER_BANNED"]
+  },
+  {
+    "id": "15_down_jacket_low_cluster_reject",
+    "description": "白鹅绒羽绒服明示绒子含量 35% < 国标 50% + 缺充绒量 -> REJECT",
+    "profile_id": "me",
+    "extracted": {
+      "title": "冬季加厚90白鹅绒羽绒服男",
+      "platform": "pdd",
+      "category": "outerwear",
+      "pricing": { "listed_price_yuan": 299, "promo_confidence": "high" },
+      "composition": {
+        "standard_code": "GB/T 14272-2021",
+        "down_type": "白鹅绒",
+        "items": [{ "name": "聚酯纤维", "percent": 100.0, "part": "shell" }],
+        "down_cluster_pct": 35.0,
+        "confidence": "high"
+      },
+      "size_chart": { "rows": [], "confidence": "high" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "must_have_codes": ["DOWN_CLUSTER_LOW", "DOWN_FILL_WEIGHT_MISSING"]
+  },
+  {
+    "id": "16_multi_member_dad_profile_pass",
+    "description": "多成员解耦：同一条 32.5cm 大腿围纯棉裤在 dad 档案下 PASS",
+    "inline_profile": {
+      "profile_meta": { "id": "dad", "display_name": "老爸", "active": false },
+      "demographics": { "description": "55岁男性", "height_cm": 170, "weight_kg": 78, "body_type": "肚子偏大" },
+      "laundry_habits": { "washing": "只能机洗", "drying": "自然晾干", "uses_dryer": false, "machine_wash_only": true },
+      "style_constraints": { "existing_items": [], "target_vibe": "宽松舒适", "preferred_colors": ["藏青"] },
+      "category_constraints": {
+        "pants": {
+          "fit": "直筒松紧腰",
+          "thigh_width_cm_range": [31.5, 35.0],
+          "thigh_width_min_hard": 31.0,
+          "length_cm_range": [98.0, 102.0]
+        }
+      }
+    },
+    "extracted": {
+      "title": "中老年松紧腰宽松纯棉休闲裤",
+      "platform": "jd",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 139, "promo_confidence": "high" },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 98.0 }, { "name": "氨纶", "percent": 2.0 }],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "2XL", "thigh_width_cm": 32.5, "length_cm": 100.0 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_recommended_size": "2XL",
+    "must_have_codes": ["SIZE_MATCH"]
+  },
+  {
+    "id": "17_dry_clean_and_no_insurance_warn",
+    "description": "洗标仅限干洗冲突 + 缺少运费险 -> WARN",
+    "profile_id": "me",
+    "extracted": {
+      "title": "纯棉挺括直筒休闲裤",
+      "platform": "taobao",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 259, "promo_confidence": "high" },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0 }],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "XL", "thigh_width_cm": 35.0, "leg_opening_cm": 23.0, "length_cm": 101.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": false },
+      "style_notes": { "care_label_text": "不可水洗，仅限干洗" }
+    },
+    "expected_verdict": "WARN",
+    "must_have_codes": ["LAUNDRY_DRY_CLEAN_ONLY", "RETURN_NO_INSURANCE"]
+  },
+  {
+    "id": "18_mutually_exclusive_store_promos",
+    "description": "P0 反例：2026-03-10 淘天同子单 2件8折 与 店铺券¥20 互斥择优，绝不重复减成 ¥140",
+    "profile_id": "me",
+    "extracted": {
+      "title": "460g 重磅纯棉连帽卫衣",
+      "platform": "tmall",
+      "category": "tops_midlayer",
+      "pricing": {
+        "quote_stage": "cart_subtotal",
+        "listed_price_yuan": 200,
+        "store_coupon_yuan": 20,
+        "multi_piece_qty": 2,
+        "multi_piece_discount_rate": 0.8,
+        "has_real_basket": true,
+        "has_refund_evidence": true,
+        "promo_confidence": "high"
+      },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0, "part": "shell" }],
+        "fabric_weight_gsm": 460,
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "L", "length_cm": 68.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 18000,
+    "expected_bundle_net_cents": 16000,
+    "expected_bundle_applicable": true,
+    "must_have_codes": ["STORE_PROMO_MUTUAL_EXCL"]
+  },
+  {
+    "id": "19_parallel_threshold_dual_hit",
+    "description": "P0 反例：平行门槛 ¥300 同时命中店铺满300减40与跨店满300减50 -> 直买 ¥210",
+    "profile_id": "me",
+    "extracted": {
+      "title": "纯棉重磅酵素水洗宽直筒休闲裤",
+      "platform": "tmall",
+      "category": "pants",
+      "pricing": {
+        "quote_stage": "promo_popup",
+        "listed_price_yuan": 300,
+        "store_coupon_yuan": 40,
+        "store_coupon_min_spend_yuan": 300,
+        "cross_store_threshold_yuan": 300,
+        "cross_store_discount_yuan": 50,
+        "promo_confidence": "high"
+      },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0, "part": "shell" }],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.0, "length_cm": 101.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 21000,
+    "expected_bundle_applicable": false
+  },
+  {
+    "id": "20_down_duck_90_not_cluster_90",
+    "description": "P0 反例：仅写「白鸭绒 90%」未明示绒子含量 -> WARN，绝不回填为绒子含量 90%",
+    "profile_id": "me",
+    "extracted": {
+      "title": "冬季宽松白鸭绒羽绒服男",
+      "platform": "pdd",
+      "category": "outerwear",
+      "pricing": { "quote_stage": "detail_display", "listed_price_yuan": 399, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "聚酯纤维", "percent": 100.0, "part": "shell" },
+          { "name": "白鸭绒", "percent": 90.0, "part": "filling" }
+        ],
+        "down_fill_weight_g": 180,
+        "confidence": "high"
+      },
+      "size_chart": { "rows": [], "confidence": "high" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_fail_closed": true,
+    "expect_next_hint": true,
+    "must_have_codes": ["DOWN_CLUSTER_AMBIGUOUS"],
+    "must_not_have_codes": ["DOWN_CLUSTER_OK"]
+  },
+  {
+    "id": "21_concept_boundary_14_9_reject",
+    "description": "P0 边界：面料羊毛 14.9% (< 15.0%) -> REJECT",
+    "profile_id": "me",
+    "extracted": {
+      "title": "秋冬羊毛混纺宽直筒西裤",
+      "platform": "tmall",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 249, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "绵羊毛", "percent": 14.9, "part": "shell" },
+          { "name": "聚酯纤维", "percent": 85.1, "part": "shell" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.0, "length_cm": 101.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "must_have_codes": ["CONCEPT_ADDITION_WOOL"]
+  },
+  {
+    "id": "22_concept_boundary_15_0_pass",
+    "description": "P0 边界：面料羊毛 15.0% (== 15.0%) -> PASS",
+    "profile_id": "me",
+    "extracted": {
+      "title": "秋冬羊毛混纺宽直筒西裤",
+      "platform": "tmall",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 249, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "绵羊毛", "percent": 15.0, "part": "shell" },
+          { "name": "聚酯纤维", "percent": 85.0, "part": "shell" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.0, "length_cm": 101.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "must_have_codes": ["MATERIAL_VERIFIED_WOOL"]
+  },
+  {
+    "id": "23_part_aware_shell_pass_lining_poly",
+    "description": "P0 分部位：面料羊毛 32% + 里料聚酯 100% -> 仅按主面料判定 PASS",
+    "profile_id": "me",
+    "extracted": {
+      "title": "冬季羊毛双褶宽直筒西裤",
+      "platform": "taobao",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 329, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "绵羊毛", "percent": 32.0, "part": "shell" },
+          { "name": "聚酯纤维", "percent": 68.0, "part": "shell" },
+          { "name": "聚酯纤维", "percent": 100.0, "part": "lining" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.2, "length_cm": 101.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "must_have_codes": ["MATERIAL_VERIFIED_WOOL"]
+  },
+  {
+    "id": "24_part_aware_shell_low_trim_high_reject",
+    "description": "P0 分部位：主面料羊毛 8% + 辅料领口羊毛 100% -> 按主面料 8% 判定 REJECT",
+    "profile_id": "me",
+    "extracted": {
+      "title": "冬季羊毛双褶宽直筒西裤",
+      "platform": "taobao",
+      "category": "pants",
+      "pricing": { "listed_price_yuan": 289, "promo_confidence": "high" },
+      "composition": {
+        "items": [
+          { "name": "绵羊毛", "percent": 8.0, "part": "shell" },
+          { "name": "聚酯纤维", "percent": 92.0, "part": "shell" },
+          { "name": "绵羊毛", "percent": 100.0, "part": "trim" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.2, "length_cm": 101.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "must_have_codes": ["CONCEPT_ADDITION_WOOL"]
+  },
+  {
+    "id": "25_observed_platform_total_mismatch",
+    "description": "P0 对账：结算预览显示 ¥215.00 与明细算出的 ¥219.00 差 ¥4 -> 保留平台真值并标 WARN",
+    "profile_id": "me",
+    "extracted": {
+      "title": "纯棉酵素水洗宽直筒休闲裤",
+      "platform": "tmall",
+      "category": "pants",
+      "pricing": {
+        "quote_stage": "checkout_preview",
+        "platform_observed_total_yuan": 215.0,
+        "listed_price_yuan": 239,
+        "item_discount_yuan": 20,
+        "promo_confidence": "high"
+      },
+      "composition": {
+        "items": [{ "name": "棉", "percent": 100.0, "part": "shell" }],
+        "confidence": "high"
+      },
+      "size_chart": {
+        "unit": "cm",
+        "is_flat_lay": true,
+        "rows": [{ "size": "XL", "thigh_width_cm": 35.5, "leg_opening_cm": 23.2, "length_cm": 101.5 }],
+        "confidence": "high"
+      },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_direct_net_cents": 21500,
+    "expect_next_hint": true,
+    "must_have_codes": ["PRICE_MISMATCH_OBSERVED"]
+  }
+]
