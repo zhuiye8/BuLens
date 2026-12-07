@@ -1,0 +1,34 @@
+# 零凭据下单账号钱包（绝不存 Cookie、密码或登录 Token）
+
+id: "my_jd"
+label: "我的京东 (PLUS)"
+owner: "me"
+platform: "jd"
+membership: "jd_plus"
+health_note: "normal"
+has_return_freight: true
+notes: "京券与东券互斥，PLUS 超级补贴券可跨层叠加；仅整单全部退货且未过期时退券。"
+
+balances:
+  coin_max_discount_cents: 0
+  red_packet_cents: 0
+
+vouchers:
+  - id: "jd_plus_200_20"
+    name: "PLUS 满200减20超级补贴（示例）"
+    layer: "jd_plus_subsidy"
+    min_spend_cents: 20000
+    discount_cents: 2000
+    stackable_with_cross_store: true
+    partial_refund_returns_voucher: false
+    expires_at: "2026-12-31"
+    enabled: true
+  - id: "jd_dong_500_40"
+    name: "全品类东券 满500减40（示例）"
+    layer: "jd_dong_quan"
+    min_spend_cents: 50000
+    discount_cents: 4000
+    stackable_with_cross_store: true
+    partial_refund_returns_voucher: false
+    expires_at: "2026-12-31"
+    enabled: false

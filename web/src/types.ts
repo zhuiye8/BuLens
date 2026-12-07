@@ -25,6 +25,7 @@ export interface ProfileMeta {
   id: string;
   display_name: string;
   active: boolean;
+  kind?: 'member' | 'household' | 'scene' | string;
 }
 
 export interface Profile {
@@ -47,6 +48,7 @@ export interface Profile {
     preferred_colors: string[];
     avoid_colors?: string[];
   };
+  household_notes?: string[];
   category_constraints: Record<string, Record<string, unknown>>;
 }
 
@@ -226,6 +228,263 @@ export interface LaundryAlert {
   detail: string;
 }
 
+export interface SpecEntry {
+  key: string;
+  value: string;
+  unit?: string;
+  confidence?: string;
+  evidence_slice?: number | null;
+}
+
+export interface DomainCheck {
+  item: string;
+  status: 'verified' | 'missing' | 'risk' | 'info' | string;
+  detail: string;
+  evidence_slices?: number[];
+}
+
+export interface UnitPriceInfo {
+  total_label: string;
+  base_label: string;
+  unit_price_cents: number;
+  unit_price_text: string;
+  alt_price_text?: string;
+}
+
+export interface AccountQuote {
+  id: string;
+  account_id: string;
+  account_label?: string;
+  platform?: string;
+  sku?: string;
+  channel_entry?: string;
+  quote_stage: QuoteStage;
+  observed_total_cents: number;
+  shipping_cents?: number;
+  public_coupon_cents?: number;
+  rebate_estimate_cents?: number;
+  self_purchase_risk?: boolean;
+  note?: string;
+  captured_at: string;
+  expires_at?: string;
+}
+
+export interface AccountVoucher {
+  id: string;
+  name: string;
+  layer:
+    | 'platform_after_discount'
+    | 'cross_store'
+    | 'jd_jing_quan'
+    | 'jd_dong_quan'
+    | 'jd_plus_subsidy'
+    | 'pdd_month_voucher'
+    | 'store_coupon'
+    | string;
+  shop_name?: string;
+  min_spend_cents: number;
+  discount_cents: number;
+  repeatable?: boolean;
+  stackable_with_cross_store?: boolean;
+  partial_refund_returns_voucher?: boolean;
+  expires_at?: string;
+  enabled: boolean;
+}
+
+export interface BuyerAccount {
+  id: string;
+  label: string;
+  owner?: string;
+  platform: 'taobao' | 'tmall' | 'jd' | 'pdd' | string;
+  membership: 'none' | '88vip' | 'jd_plus' | 'pdd_month_card' | 'pdd_month_card_v3' | string;
+  member_discount_rate?: number;
+  health_note?: 'normal' | 'fresh_white' | 'return_sensitive' | string;
+  has_return_freight?: boolean;
+  balances: {
+    coin_max_discount_cents: number;
+    red_packet_cents: number;
+  };
+  vouchers: AccountVoucher[];
+  notes?: string;
+}
+
+export interface AccountDocument {
+  account: BuyerAccount;
+  raw_yaml: string;
+}
+
+export interface AccountDiffPreview {
+  account_id: string;
+  is_new: boolean;
+  valid: boolean;
+  errors?: ValidationErrorItem[];
+  account?: BuyerAccount;
+  raw_yaml: string;
+  diff: DiffResult;
+}
+
+export interface BasketCampaignPromo {
+  platform: string;
+  name: string;
+  threshold_cents: number;
+  discount_cents: number;
+  repeatable: boolean;
+  enabled: boolean;
+}
+
+export interface BasketAccountQuoteInput {
+  account_id: string;
+  platform?: string;
+  channel_entry?: string;
+  quote_stage?: QuoteStage;
+  observed_total_cents: number;
+  shipping_cents?: number;
+  public_coupon_cents?: number;
+  rebate_estimate_cents?: number;
+}
+
+export interface BasketItemInput {
+  id: string;
+  run_id?: string;
+  title: string;
+  platform: string;
+  shop_name?: string;
+  sku?: string;
+  qty: number;
+  unit_price_cents: number;
+  item_discount_cents?: number;
+  official_instant_off?: boolean;
+  store_coupon_cents?: number;
+  store_coupon_min_spend_cents?: number;
+  multi_piece_qty?: number;
+  multi_piece_discount_rate?: number;
+  member_discount_eligible?: boolean;
+  cross_store_eligible?: boolean;
+  shipping_cents?: number;
+  public_coupon_cents?: number;
+  rebate_estimate_cents?: number;
+  verdict?: Verdict;
+  return_uncertain?: boolean;
+  account_overrides?: BasketAccountQuoteInput[];
+}
+
+export interface BasketReturnCheck {
+  refund_cash_cents: number;
+  refund_cash_text: string;
+  threshold_clawback_cents: number;
+  threshold_clawback_text?: string;
+  forfeited_vouchers?: string[];
+  forfeited_value_cents?: number;
+  note: string;
+}
+
+export interface BasketAllocation {
+  item_id: string;
+  run_id?: string;
+  title: string;
+  sku?: string;
+  shop_name?: string;
+  qty: number;
+  gross_cents: number;
+  gross_text: string;
+  discount_cents: number;
+  discount_text: string;
+  net_cents: number;
+  net_text: string;
+  shipping_cents: number;
+  rebate_estimate_cents?: number;
+  return_uncertain?: boolean;
+  used_observed_quote?: boolean;
+  channel_entry?: string;
+  return_sim?: BasketReturnCheck;
+}
+
+export interface BasketGapHint {
+  promo_name: string;
+  need_more_cents: number;
+  need_more_text: string;
+  extra_save_cents: number;
+  extra_save_text: string;
+  message: string;
+}
+
+export interface BasketAppliedPromo {
+  name: string;
+  layer: string;
+  discount_cents: number;
+  discount_text: string;
+  note?: string;
+}
+
+export interface BasketSubOrder {
+  order_index: number;
+  account_id: string;
+  account_label: string;
+  platform: string;
+  membership?: string;
+  health_warning?: string;
+  gross_cents: number;
+  gross_text: string;
+  total_discount_cents: number;
+  total_discount_text: string;
+  subtotal_after_disc_cents: number;
+  subtotal_after_disc_text: string;
+  shipping_cents: number;
+  shipping_text: string;
+  pay_total_cents: number;
+  pay_total_text: string;
+  rebate_estimate_cents?: number;
+  rebate_estimate_text?: string;
+  self_purchase_risk?: boolean;
+  used_observed_quote?: boolean;
+  applied_promos: BasketAppliedPromo[];
+  mutex_notes?: string[];
+  gap_hints?: BasketGapHint[];
+  allocations: BasketAllocation[];
+}
+
+export interface BasketPlan {
+  key: 'cheapest' | 'single_account' | 'return_safe' | string;
+  label: string;
+  tagline: string;
+  total_gross_cents: number;
+  total_gross_text: string;
+  total_discount_cents: number;
+  total_discount_text: string;
+  total_shipping_cents: number;
+  total_shipping_text: string;
+  total_pay_cents: number;
+  total_pay_text: string;
+  total_rebate_estimate_cents?: number;
+  total_rebate_estimate_text?: string;
+  delta_vs_cheapest_cents: number;
+  delta_vs_cheapest_text?: string;
+  savings_vs_direct_cents: number;
+  savings_vs_direct_text?: string;
+  worst_return_loss_cents: number;
+  worst_return_loss_text?: string;
+  forfeitable_voucher_count: number;
+  account_count: number;
+  order_count: number;
+  orders: BasketSubOrder[];
+  warnings?: string[];
+}
+
+export interface BasketOptimizeResult {
+  summary: string;
+  item_count: number;
+  direct_baseline_cents: number;
+  direct_baseline_text: string;
+  best_pay_cents: number;
+  best_pay_text: string;
+  savings_vs_direct_cents: number;
+  savings_vs_direct_text: string;
+  exact_search: boolean;
+  expired_vouchers_count?: number;
+  rebate_disclaimer?: string;
+  plans: BasketPlan[];
+}
+
 export interface AuditReport {
   verdict: Verdict;
   verdict_reason: string;
@@ -234,6 +493,11 @@ export interface AuditReport {
   profile_id: string;
   profile_display_name: string;
   category: string;
+  category_label?: string;
+  subcategory?: string;
+  is_apparel?: boolean;
+  fast_path_reason?: string;
+  shop_name?: string;
   title: string;
   product_url?: string;
   platform?: string;
@@ -245,6 +509,9 @@ export interface AuditReport {
   missing_fields: string[];
   next_screenshot_hints?: string[];
   fail_closed_capped: boolean;
+  unit_price?: UnitPriceInfo;
+  key_specs?: SpecEntry[];
+  domain_checks?: DomainCheck[];
   material_summary: {
     items: MaterialEntry[];
     standard_code?: string;
@@ -302,6 +569,7 @@ export interface StageEvent {
 
 export interface AuditRun {
   id: string;
+  account_quotes?: AccountQuote[];
   status: RunStatus;
   profile_id: string;
   profile_name: string;

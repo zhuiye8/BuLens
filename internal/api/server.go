@@ -68,6 +68,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/profiles/{id}", s.handleSaveProfile)
 	s.mux.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
 
+	// Zero-credential buyer accounts & multi-account basket optimizer
+	s.mux.HandleFunc("GET /api/accounts", s.handleListAccounts)
+	s.mux.HandleFunc("GET /api/accounts/{id}", s.handleGetAccount)
+	s.mux.HandleFunc("POST /api/accounts/preview", s.handlePreviewAccount)
+	s.mux.HandleFunc("PUT /api/accounts/{id}", s.handleSaveAccount)
+	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)
+	s.mux.HandleFunc("POST /api/basket/optimize", s.handleOptimizeBasket)
+
 	// Global rules
 	s.mux.HandleFunc("GET /api/rules", s.handleGetRules)
 	s.mux.HandleFunc("PUT /api/rules", s.handleSaveRules)
@@ -90,6 +98,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/audits/{id}/slices/{filename}", s.handleServeSlice)
 
 	s.mux.HandleFunc("POST /api/audits/{id}/correction", s.handleCorrection)
+	s.mux.HandleFunc("POST /api/audits/{id}/quotes", s.handleAddAuditQuote)
+	s.mux.HandleFunc("DELETE /api/audits/{id}/quotes/{quoteId}", s.handleDeleteAuditQuote)
 
 	// Traces
 	s.mux.HandleFunc("GET /api/traces", s.handleListTraces)
@@ -162,14 +172,48 @@ func (s *Server) runAuditPipeline(
 		}
 	}
 
-	// Stage 2: Multimodal extraction via Role-Based Model Router
+	// Stage 2: Multimodal extraction via Role-Based Model Router (with zero-token share-link fast-path)
 	modelsCfg := s.cfg.ModelsConfig()
 	targetProv := modelsCfg.Slots.VisionExtract
 	if strings.TrimSpace(providerOverride) != "" {
 		targetProv = strings.TrimSpace(providerOverride)
 	}
 	resProv, _ := s.cfg.ResolveProvider(targetProv)
-	if err := rep.Update(store.StatusExtracting, fmt.Sprintf("视觉抽取中 · %s (%s) · 识别水洗标、尺码表与优惠规则…", resProv.ID, defaultStr(resProv.Model, resProv.Config.Driver)), func(r *store.AuditRun) {
+
+	if resProv.Config.Driver != "mock" {
+		if fastExt, isLinkOnly := engine.InspectShareLinkFastPath(engine.ShareLinkProbe{
+			Title:          input.Title,
+			URL:            input.URL,
+			Platform:       input.Platform,
+			CategoryHint:   input.CategoryHint,
+			PriceText:      input.PriceText,
+			PromoTexts:     input.PromoTexts,
+			AttributesText: input.AttributesText,
+			UserNote:       input.UserNote,
+			SliceCount:     len(allSlices),
+		}); isLinkOnly {
+			rules, _ := s.cfg.GlobalRules()
+			report := engine.Evaluate(fastExt, rules, profile)
+			report.BuyerNote = engine.BuildFastPathBuyerNote(report)
+			report.StyleMatchNote = ""
+			elapsed := time.Since(start).Milliseconds()
+			return rep.Update(store.StatusCompleted, "仅收到分享链接（0 张图）· 已跳过模型调用（0 消耗），待补图核实", func(r *store.AuditRun) {
+				r.Extracted = &fastExt
+				r.Report = &report
+				if r.MemberReports == nil {
+					r.MemberReports = make(map[string]engine.AuditReport)
+				}
+				r.MemberReports[profile.ProfileMeta.ID] = report
+				r.ProviderUsed = "fast_path"
+				r.ModelUsed = "zero-token-link-check"
+				r.DurationMS = elapsed
+				r.Error = ""
+				r.ErrorHint = ""
+			})
+		}
+	}
+
+	if err := rep.Update(store.StatusExtracting, fmt.Sprintf("视觉抽取中 · %s (%s) · 识别价格、核心参数、材质标签与退换保障…", resProv.ID, defaultStr(resProv.Model, resProv.Config.Driver)), func(r *store.AuditRun) {
 		r.ProviderUsed = resProv.ID
 		r.ModelUsed = resProv.Model
 	}); err != nil {
@@ -202,7 +246,7 @@ func (s *Server) runAuditPipeline(
 
 	// Stage 3: 100% Deterministic rules & net-price engine
 	rules, _ := s.cfg.GlobalRules()
-	if err := rep.Update(store.StatusAuditing, fmt.Sprintf("确定性精算中 · 按「%s」档案核对红牌、净价与平铺尺码…", profile.ProfileMeta.DisplayName), func(r *store.AuditRun) {
+	if err := rep.Update(store.StatusAuditing, fmt.Sprintf("确定性精算中 · 按「%s」核对净价、核心参数、避坑项与退换保障…", profile.ProfileMeta.DisplayName), func(r *store.AuditRun) {
 		r.Extracted = &extRes.Product
 		r.ProviderUsed = extRes.ProviderID
 		r.ModelUsed = extRes.Model
@@ -222,7 +266,11 @@ func (s *Server) runAuditPipeline(
 		noteCtx, nCancel := context.WithTimeout(ctx, 40*time.Second)
 		if noteRes, nerr := s.router.SynthesizeBuyerNote(noteCtx, runID, report, profile, noteOverride); nerr == nil {
 			report.BuyerNote = strings.TrimSpace(noteRes.BuyerNote)
-			report.StyleMatchNote = strings.TrimSpace(noteRes.StyleMatchNote)
+			if report.IsApparel && profile.ProfileMeta.ID != "household" && profile.ProfileMeta.Kind != "household" {
+				report.StyleMatchNote = strings.TrimSpace(noteRes.StyleMatchNote)
+			} else {
+				report.StyleMatchNote = ""
+			}
 			noteTraceID = noteRes.TraceID
 		}
 		nCancel()

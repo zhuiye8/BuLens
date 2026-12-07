@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ImagePlus, ScanLine, X } from 'lucide-react';
 import { api } from '../api';
+import { isHouseholdProfile, looksLikeBareShareLink } from '../shop';
 import type { AuditRun } from '../types';
 
 function ScreenshotThumb({
@@ -100,6 +101,8 @@ export function CaptureBox({
       setBusy(false);
     }
   }
+  const bareLink = looksLikeBareShareLink(text, files.length);
+  const targetLabel = isHouseholdProfile(profileId) ? '全品类通用视角' : `给${member}`;
   return (
     <section hidden={!visible} className="capture" aria-label="查看新商品">
       <div className="capture-intro">
@@ -107,7 +110,7 @@ export function CaptureBox({
           <ScanLine size={26} />
         </div>
         <h1>这件值得买吗？</h1>
-        <p>给{member}看看价格、用料和尺码。</p>
+        <p>{targetLabel} · 看真价、参数、避坑项与退换货，衣服、宠物、数码、食品、日用都能看。</p>
       </div>
       <div
         className={'capture-input' + (drag ? ' drag' : '')}
@@ -122,12 +125,12 @@ export function CaptureBox({
           add(Array.from(e.dataTransfer.files));
         }}
       >
-        <label htmlFor="shopping-text">贴张商品截图，或粘贴分享文字</label>
+        <label htmlFor="shopping-text">贴商品截图，或粘贴分享链接/文案</label>
         <textarea
           id="shopping-text"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="淘宝、京东的分享文字也可以直接贴在这里…"
+          placeholder="淘宝、京东、拼多多任意品类都支持；若只有分享链接，建议再贴 1-2 张价格与参数截图…"
           rows={2}
         />
         {files.length > 0 && (
@@ -163,6 +166,11 @@ export function CaptureBox({
             <ArrowRight size={17} />
           </button>
         </div>
+        {bareLink && !error && (
+          <p role="status" className="notice">
+            检测到纯分享链接（暂无截图）：本地不会自动爬平台网页。可以直接点「帮我看这件」<strong>零消耗</strong>生成该品类的避坑检查清单，再打开原链接用侧栏抓取或补贴截图。
+          </p>
+        )}
         {error && (
           <p role="alert" className="notice">
             {error}

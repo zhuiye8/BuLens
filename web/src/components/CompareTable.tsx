@@ -1,5 +1,5 @@
 import type { AuditRun } from '../types';
-import { priceOf, priced, reason, titleOf } from '../shop';
+import { isApparel, priceOf, priced, reason, titleOf } from '../shop';
 import { VerdictStamp } from './Primitives';
 export function CompareTable({
   runs,
@@ -47,7 +47,9 @@ export function CompareTable({
               '」：符合购买条件' +
               (passed.length > 1 ? '，同阶段报价更低。' : '。')
             : comparable
-              ? '一起看看尺码、价格和还需核实的地方。'
+              ? isApparel(runs[0].report)
+                ? '一起看看尺码、价格和还需核实的地方。'
+                : '一起看看核心参数、单价和还需核实的地方。'
               : '这些商品的购买对象、品类或示例来源不同，建议分别看。'}
       </p>
       <div className="compare-grid">
@@ -68,11 +70,19 @@ export function CompareTable({
                   {r.report.pricing?.quote_stage_label}
                 </small>
                 <p>
-                  {r.report.size_advice?.recommended_size
-                    ? (comparable && fits.length === 1 && fits[0].id === r.id
-                        ? '最合身 · '
-                        : '参考尺码 ') + r.report.size_advice.recommended_size
-                    : '尺码待核实'}
+                  {isApparel(r.report)
+                    ? r.report.size_advice?.recommended_size
+                      ? (comparable && fits.length === 1 && fits[0].id === r.id
+                          ? '最合身 · '
+                          : '参考尺码 ') + r.report.size_advice.recommended_size
+                      : '尺码待核实'
+                    : r.report.unit_price?.unit_price_text ||
+                      (r.report.key_specs?.length
+                        ? r.report.key_specs
+                            .slice(0, 2)
+                            .map((s) => `${s.key} ${s.value}`)
+                            .join(' · ')
+                        : '参数待核实')}
                 </p>
                 <p>{reason(r.report)}</p>
               </>

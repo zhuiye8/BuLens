@@ -58,12 +58,13 @@ type FailClosedRule struct {
 	MinConfidenceForPass      string   `yaml:"min_confidence_for_pass" json:"min_confidence_for_pass"` // "high" | "medium"
 }
 
-// Profile defines one family member's body measurements, care habits, and category constraints.
+// Profile defines one family member's (or household scene's) preferences and category constraints.
 type Profile struct {
 	ProfileMeta         ProfileMeta               `yaml:"profile_meta" json:"profile_meta"`
 	Demographics        Demographics              `yaml:"demographics" json:"demographics"`
 	LaundryHabits       LaundryHabits             `yaml:"laundry_habits" json:"laundry_habits"`
 	StyleConstraints    StyleConstraints          `yaml:"style_constraints" json:"style_constraints"`
+	HouseholdNotes      []string                  `yaml:"household_notes,omitempty" json:"household_notes,omitempty"`
 	CategoryConstraints map[string]map[string]any `yaml:"category_constraints" json:"category_constraints"`
 }
 
@@ -71,6 +72,7 @@ type ProfileMeta struct {
 	ID          string `yaml:"id" json:"id"`
 	DisplayName string `yaml:"display_name" json:"display_name"`
 	Active      bool   `yaml:"active" json:"active"`
+	Kind        string `yaml:"kind,omitempty" json:"kind,omitempty"` // member | household | scene
 }
 
 type Demographics struct {

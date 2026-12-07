@@ -1,6 +1,13 @@
 import type {
+  AccountDiffPreview,
+  AccountDocument,
+  AccountQuote,
   AuditRun,
+  BasketCampaignPromo,
+  BasketItemInput,
+  BasketOptimizeResult,
   BootstrapData,
+  BuyerAccount,
   ModelSlots,
   ModelsPublicView,
   PingResult,
@@ -278,6 +285,74 @@ export const api = {
     if (runId) qs.set('run_id', runId);
     qs.set('limit', String(limit));
     return request(`/api/traces?${qs.toString()}`);
+  },
+
+  listAccounts(): Promise<{ accounts: AccountDocument[] }> {
+    return request('/api/accounts');
+  },
+
+  previewAccount(payload: {
+    account_id?: string;
+    raw_yaml?: string;
+    account?: BuyerAccount;
+  }): Promise<AccountDiffPreview> {
+    return request('/api/accounts/preview', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  saveAccount(
+    id: string,
+    payload: { raw_yaml?: string; account?: BuyerAccount },
+  ): Promise<AccountDocument> {
+    return request(`/api/accounts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteAccount(id: string): Promise<{ deleted: string }> {
+    return request(`/api/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  addAuditQuote(
+    runId: string,
+    payload: {
+      account_id: string;
+      account_label?: string;
+      platform?: string;
+      sku?: string;
+      channel_entry?: string;
+      quote_stage?: string;
+      observed_total_yuan: string;
+      shipping_yuan?: string;
+      public_coupon_yuan?: string;
+      rebate_estimate_yuan?: string;
+      note?: string;
+      expires_at?: string;
+    },
+  ): Promise<{ run: AuditRun; quote: AccountQuote }> {
+    return request(`/api/audits/${encodeURIComponent(runId)}/quotes`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteAuditQuote(runId: string, quoteId: string): Promise<{ run: AuditRun }> {
+    return request(
+      `/api/audits/${encodeURIComponent(runId)}/quotes/${encodeURIComponent(quoteId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  optimizeBasket(payload: {
+    run_ids?: string[];
+    items?: BasketItemInput[];
+    account_ids?: string[];
+    campaigns?: BasketCampaignPromo[];
+  }): Promise<BasketOptimizeResult> {
+    return request('/api/basket/optimize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };
 

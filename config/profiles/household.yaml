@@ -1,0 +1,29 @@
+# BuyLens 通用家庭场景档案（免选具体穿衣人）
+# 适合宠物用品（如鸟笼/猫砂）、数码家电、家居日用、食品耗材等全品类核价与避坑。
+
+profile_meta:
+  id: "household"
+  display_name: "家里通用"
+  active: false
+  kind: "household"
+
+demographics:
+  description: "全品类通用视角：重点核实真实到手价、多账号差价、参数真伪、单位成本与退换货隐性运费。"
+  height_cm: 0
+  weight_kg: 0
+  body_type: ""
+
+laundry_habits:
+  washing: ""
+  drying: ""
+
+style_constraints:
+  existing_items: []
+  target_vibe: ""
+  preferred_colors: []
+
+household_notes:
+  - "大件/需组装商品重点核对退货运费与拆封二次销售条款"
+  - "食品/日用耗材优先换算单位价格（元/斤、元/100抽、元/个）"
+
+category_constraints: {}

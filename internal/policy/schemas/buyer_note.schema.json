@@ -3,7 +3,7 @@
   "title": "BuyerNote",
   "type": "object",
   "additionalProperties": false,
-  "required": ["buyer_note", "style_match_note"],
+  "required": ["buyer_note"],
   "properties": {
     "buyer_note": { "type": "string" },
     "style_match_note": { "type": "string" }

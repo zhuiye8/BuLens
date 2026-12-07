@@ -1,23 +1,38 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Glass, TabBar } from 'glisse';
-import { ClipboardList, Moon, SlidersHorizontal, Sun, UserRound, Users } from 'lucide-react';
+import { Button, Glass, SegmentedControl, TabBar } from 'glisse';
+import {
+  Calculator,
+  ClipboardList,
+  Moon,
+  SlidersHorizontal,
+  Sun,
+  UserRound,
+  Users,
+} from 'lucide-react';
 import { api, ApiError, isTerminalStatus, subscribeAuditStream } from './api';
-import type { AuditRun, ModelsPublicView, ProfileDocument } from './types';
+import type { AccountDocument, AuditRun, ModelsPublicView, ProfileDocument } from './types';
 import { AuditBoardView } from './components/AuditBoardView';
 const AuditDetailDrawer = lazy(() =>
   import('./components/AuditDetailDrawer').then((m) => ({ default: m.AuditDetailDrawer })),
 );
 import { CaptureBox } from './components/CaptureBox';
-import { isSample } from './shop';
+import { isHouseholdProfile, isSample } from './shop';
 import { ConfirmDialog, GlassSelect, ToastStack, type ToastItem } from './components/Primitives';
 const ProfilesView = lazy(() =>
   import('./components/ProfilesView').then((m) => ({ default: m.ProfilesView })),
+);
+const AccountsPanel = lazy(() =>
+  import('./components/AccountsPanel').then((m) => ({ default: m.AccountsPanel })),
+);
+const BasketView = lazy(() =>
+  import('./components/BasketView').then((m) => ({ default: m.BasketView })),
 );
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
 
-type Tab = 'board' | 'profiles' | 'settings';
+type Tab = 'board' | 'basket' | 'profiles' | 'settings';
+type ProfileSubTab = 'members' | 'accounts';
 type Theme = 'light' | 'dark';
 
 const TOAST_TTL_MS = 4600;
@@ -36,12 +51,14 @@ function readInitialTheme(): Theme {
 
 export function App() {
   const [tab, setTab] = useState<Tab>('board');
+  const [profileSubTab, setProfileSubTab] = useState<ProfileSubTab>('members');
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [showSamples, setShowSamples] = useState(false);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState('');
 
   const [profiles, setProfiles] = useState<ProfileDocument[]>([]);
+  const [accounts, setAccounts] = useState<AccountDocument[]>([]);
   const [activeProfileId, setActiveProfileId] = useState('me');
   const [models, setModels] = useState<ModelsPublicView | null>(null);
   const [runs, setRuns] = useState<AuditRun[]>([]);
@@ -153,6 +170,11 @@ export function App() {
     if (act) setActiveProfileId(act.profile.profile_meta.id);
   }, []);
 
+  const loadAccounts = useCallback(async () => {
+    const res = await api.listAccounts();
+    setAccounts(res.accounts ?? []);
+  }, []);
+
   const selectRun = useCallback((runId: string | null) => {
     setSelectedRunId(runId);
     const nextUrl = new URL(window.location.href);
@@ -169,12 +191,14 @@ export function App() {
     setBootError('');
     try {
       await api.bootstrap();
-      const [profRes, modRes, audRes] = await Promise.all([
+      const [profRes, accRes, modRes, audRes] = await Promise.all([
         api.listProfiles(),
+        api.listAccounts().catch(() => ({ accounts: [] as AccountDocument[] })),
         api.getModels(),
         api.listAudits(),
       ]);
       setProfiles(profRes.profiles);
+      setAccounts(accRes.accounts ?? []);
       const act = profRes.profiles.find((p) => p.profile.profile_meta.active) ?? profRes.profiles[0];
       if (act) setActiveProfileId(act.profile.profile_meta.id);
       setModels(modRes);
@@ -403,7 +427,8 @@ export function App() {
   const desktopNavItems = useMemo(
     () => [
       { value: 'board', label: '购物清单' },
-      { value: 'profiles', label: '家人档案' },
+      { value: 'basket', label: '凑单算价' },
+      { value: 'profiles', label: '档案与账号' },
       { value: 'settings', label: '设置' },
     ],
     [],
@@ -412,6 +437,7 @@ export function App() {
   const mobileNavItems = useMemo(
     () => [
       { value: 'board', label: '清单', icon: <ClipboardList strokeWidth={1.8} aria-hidden="true" /> },
+      { value: 'basket', label: '凑单', icon: <Calculator strokeWidth={1.8} aria-hidden="true" /> },
       { value: 'profiles', label: '档案', icon: <Users strokeWidth={1.8} aria-hidden="true" /> },
       {
         value: 'settings',
@@ -424,11 +450,19 @@ export function App() {
 
   const memberOptions = useMemo(
     () =>
-      profiles.map((d) => ({
-        value: d.profile.profile_meta.id,
-        label: `给 ${d.profile.profile_meta.display_name} 买`,
-        sub: `${d.profile.demographics.height_cm || '—'} cm · ${d.profile.demographics.weight_kg || '—'} kg`,
-      })),
+      profiles.map((d) => {
+        const meta = d.profile.profile_meta;
+        const hh = isHouseholdProfile(meta.id, meta.kind);
+        return {
+          value: meta.id,
+          label: hh ? meta.display_name : `给 ${meta.display_name} 买`,
+          sub: hh
+            ? '全品类通用 · 免选穿衣人'
+            : d.profile.demographics.height_cm || d.profile.demographics.weight_kg
+              ? `${d.profile.demographics.height_cm || '—'} cm · ${d.profile.demographics.weight_kg || '—'} kg`
+              : '家庭成员',
+        };
+      }),
     [profiles],
   );
 
@@ -495,9 +529,12 @@ export function App() {
                 displayValue={(opt) => {
                   const raw = opt?.label ?? '';
                   const shortName = raw.replace(/^给\s*/, '').replace(/\s*买$/, '') || activeProfileId;
+                  const desktopLabel = isHouseholdProfile(activeProfileId)
+                    ? shortName
+                    : `给 ${shortName} 买`;
                   return (
                     <>
-                      <span className="hidden sm:inline">给 {shortName} 买</span>
+                      <span className="hidden sm:inline">{desktopLabel}</span>
                       <span className="sm:hidden">{shortName}</span>
                     </>
                   );
@@ -577,13 +614,45 @@ export function App() {
               onAbort={handleAbort}
               onRetry={handleRetry}
             />
-          ) : tab === 'profiles' ? (
-            <ProfilesView
-              profiles={profiles}
-              onReloadProfiles={loadProfiles}
-              onActivateProfile={handleActivateProfile}
-              onToast={pushToast}
+          ) : tab === 'basket' ? (
+            <BasketView
+              runs={runs}
+              accounts={accounts}
+              showSamples={showSamples}
+              onSamples={setShowSamples}
+              onGoAccounts={() => {
+                setProfileSubTab('accounts');
+                setTab('profiles');
+              }}
             />
+          ) : tab === 'profiles' ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <SegmentedControl
+                  className="bl-subtab"
+                  value={profileSubTab}
+                  onValueChange={(v) => setProfileSubTab(v as ProfileSubTab)}
+                  items={[
+                    { value: 'members', label: '购买对象' },
+                    { value: 'accounts', label: `下单账号 (${accounts.length})` },
+                  ]}
+                />
+              </div>
+              {profileSubTab === 'members' ? (
+                <ProfilesView
+                  profiles={profiles}
+                  onReloadProfiles={loadProfiles}
+                  onActivateProfile={handleActivateProfile}
+                  onToast={pushToast}
+                />
+              ) : (
+                <AccountsPanel
+                  accounts={accounts}
+                  onReload={loadAccounts}
+                  onToast={pushToast}
+                />
+              )}
+            </div>
           ) : (
             <SettingsView
               models={models}
@@ -621,6 +690,7 @@ export function App() {
             key={selectedRun.id}
             run={selectedRun}
             profiles={profiles}
+            accounts={accounts}
             onClose={() => selectRun(null)}
             onRunUpdated={(updated, sub) => {
               upsertRun(updated);

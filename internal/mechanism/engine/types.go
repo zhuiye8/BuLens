@@ -39,22 +39,62 @@ func QuoteStageLabel(stage QuoteStage) string {
 }
 
 // ExtractedProduct is the strict structured representation produced by the LLM extractor
-// (or offline eval fixture / mock provider) before deterministic rule evaluation.
+// (or offline eval fixture / mock provider / fast-path parser) before deterministic rule evaluation.
 type ExtractedProduct struct {
-	Title        string            `json:"title"`
-	URL          string            `json:"url,omitempty"`
-	Platform     string            `json:"platform,omitempty"`      // taobao | tmall | jd | pdd | generic
-	Category     string            `json:"category"`                // pants | tops_midlayer | shoes | outerwear | food | home | other
-	ColorOrSKU   string            `json:"color_or_sku,omitempty"`  // e.g. "炭黑色 / XL"
-	ChannelEntry string            `json:"channel_entry,omitempty"` // e.g. "普通搜索" | "百亿补贴" | "直播间" | "首单礼金"
-	Quantity     int               `json:"quantity,omitempty"`      // default 1
-	Currency     string            `json:"currency,omitempty"`
-	Pricing      PricingInput      `json:"pricing"`
-	Composition  CompositionInput  `json:"composition"`
-	SizeChart    SizeChartInput    `json:"size_chart"`
-	ReturnPolicy ReturnPolicyInput `json:"return_policy"`
-	StyleNotes   StyleNotesInput   `json:"style_notes"`
-	MissingNotes []string          `json:"missing_notes,omitempty"`
+	Title          string            `json:"title"`
+	URL            string            `json:"url,omitempty"`
+	Platform       string            `json:"platform,omitempty"`      // taobao | tmall | jd | pdd | generic
+	ShopName       string            `json:"shop_name,omitempty"`     // 店铺名（用于同店优惠与凑单分组）
+	Category       string            `json:"category"`                // pants | tops_midlayer | shoes | outerwear | food | home | pet | electronics | daily | other
+	Subcategory    string            `json:"subcategory,omitempty"`   // 细分品类，如“鹦鹉鸟笼”“纯牛奶”“机械键盘”
+	ColorOrSKU     string            `json:"color_or_sku,omitempty"`  // e.g. "炭黑色 / XL" 或 "防溅别墅款 60cm"
+	ChannelEntry   string            `json:"channel_entry,omitempty"` // e.g. "普通搜索" | "百亿补贴" | "直播间" | "首单礼金"
+	Quantity       int               `json:"quantity,omitempty"`      // default 1
+	Currency       string            `json:"currency,omitempty"`
+	FastPathReason string            `json:"fast_path_reason,omitempty"` // share_link_only 等零 Token 快速分流原因
+	UnitSpec       *UnitSpecInput    `json:"unit_spec,omitempty"`
+	KeySpecs       []SpecEntry       `json:"key_specs,omitempty"`
+	DomainChecks   []DomainCheck     `json:"domain_checks,omitempty"`
+	Pricing        PricingInput      `json:"pricing"`
+	Composition    CompositionInput  `json:"composition"`
+	SizeChart      SizeChartInput    `json:"size_chart"`
+	ReturnPolicy   ReturnPolicyInput `json:"return_policy"`
+	StyleNotes     StyleNotesInput   `json:"style_notes"`
+	MissingNotes   []string          `json:"missing_notes,omitempty"`
+}
+
+// UnitSpecInput captures net weight/volume/count for deterministic unit-price conversion.
+type UnitSpecInput struct {
+	Amount    float64 `json:"amount"`
+	Unit      string  `json:"unit"`                 // g | kg | ml | l | count | sheet | roll | pack
+	PackCount int     `json:"pack_count,omitempty"` // e.g. 12 盒 x 250ml -> amount=250, pack_count=12
+	RawText   string  `json:"raw_text,omitempty"`
+}
+
+// SpecEntry represents a universal key-value product specification extracted from any category.
+type SpecEntry struct {
+	Key           string `json:"key"`
+	Value         string `json:"value"`
+	Unit          string `json:"unit,omitempty"`
+	Confidence    string `json:"confidence,omitempty"` // high | medium | low | missing
+	EvidenceSlice *int   `json:"evidence_slice,omitempty"`
+}
+
+// DomainCheck captures a category-specific practical buyer pitfall check (e.g. birdcage bar spacing).
+type DomainCheck struct {
+	Item           string `json:"item"`
+	Status         string `json:"status"` // verified | missing | risk | info
+	Detail         string `json:"detail"`
+	EvidenceSlices []int  `json:"evidence_slices,omitempty"`
+}
+
+// UnitPriceInfo is the deterministic int64-cent unit cost summary.
+type UnitPriceInfo struct {
+	TotalLabel     string `json:"total_label"`     // e.g. "1200 g" / "1200 抽"
+	BaseLabel      string `json:"base_label"`      // e.g. "500g" / "100抽" / "个"
+	UnitPriceCents int64  `json:"unit_price_cents"`
+	UnitPriceText  string `json:"unit_price_text"` // e.g. "¥12.50 / 500g"
+	AltPriceText   string `json:"alt_price_text,omitempty"`
 }
 
 type PricingInput struct {
@@ -128,10 +168,12 @@ type SizeRow struct {
 }
 
 type ReturnPolicyInput struct {
-	SevenDayReturn   *bool  `json:"seven_day_return,omitempty"`
-	FreightInsurance *bool  `json:"freight_insurance,omitempty"`
-	Notes            string `json:"notes,omitempty"`
-	EvidenceSlices   []int  `json:"evidence_slices,omitempty"`
+	SevenDayReturn      *bool  `json:"seven_day_return,omitempty"`
+	FreightInsurance    *bool  `json:"freight_insurance,omitempty"`
+	BulkyOrAssembly     *bool  `json:"bulky_or_assembly,omitempty"`
+	OpenedNonReturnable *bool  `json:"opened_non_returnable,omitempty"`
+	Notes               string `json:"notes,omitempty"`
+	EvidenceSlices      []int  `json:"evidence_slices,omitempty"`
 }
 
 type StyleNotesInput struct {
@@ -150,6 +192,11 @@ type AuditReport struct {
 	ProfileID           string           `json:"profile_id"`
 	ProfileDisplayName  string           `json:"profile_display_name"`
 	Category            string           `json:"category"`
+	CategoryLabel       string           `json:"category_label,omitempty"`
+	Subcategory         string           `json:"subcategory,omitempty"`
+	IsApparel           bool             `json:"is_apparel"`
+	FastPathReason      string           `json:"fast_path_reason,omitempty"`
+	ShopName            string           `json:"shop_name,omitempty"`
 	Title               string           `json:"title"`
 	ProductURL          string           `json:"product_url,omitempty"`
 	Platform            string           `json:"platform,omitempty"`
@@ -161,6 +208,9 @@ type AuditReport struct {
 	MissingFields       []string         `json:"missing_fields"`
 	NextScreenshotHints []string         `json:"next_screenshot_hints"`
 	FailClosedCapped    bool             `json:"fail_closed_capped"`
+	UnitPrice           *UnitPriceInfo   `json:"unit_price,omitempty"`
+	KeySpecs            []SpecEntry      `json:"key_specs,omitempty"`
+	DomainChecks        []DomainCheck    `json:"domain_checks,omitempty"`
 	MaterialSummary     MaterialSummary  `json:"material_summary"`
 	SizeAdvice          SizeAdvice       `json:"size_advice"`
 	Pricing             PricingBreakdown `json:"pricing"`

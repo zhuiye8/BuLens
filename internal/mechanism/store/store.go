@@ -61,11 +61,32 @@ type RawInputSnapshot struct {
 	UserNote       string   `json:"user_note,omitempty"`
 }
 
+// AccountQuote attaches one account/channel's observed checkout price (or public coupon/rebate estimate)
+// to an existing audited product without re-slicing or burning vision tokens.
+type AccountQuote struct {
+	ID                  string            `json:"id"`
+	AccountID           string            `json:"account_id"` // "public" or BuyerAccount.ID
+	AccountLabel        string            `json:"account_label,omitempty"`
+	Platform            string            `json:"platform,omitempty"`
+	SKU                 string            `json:"sku,omitempty"`
+	ChannelEntry        string            `json:"channel_entry,omitempty"`
+	QuoteStage          engine.QuoteStage `json:"quote_stage"`
+	ObservedTotalCents  int64             `json:"observed_total_cents"`
+	ShippingCents       int64             `json:"shipping_cents,omitempty"`
+	PublicCouponCents   int64             `json:"public_coupon_cents,omitempty"`
+	RebateEstimateCents int64             `json:"rebate_estimate_cents,omitempty"`
+	SelfPurchaseRisk    bool              `json:"self_purchase_risk,omitempty"`
+	Note                string            `json:"note,omitempty"`
+	CapturedAt          time.Time         `json:"captured_at"`
+	ExpiresAt           string            `json:"expires_at,omitempty"`
+}
+
 // AuditRun is the persisted unit for one product audit.
 // MemberReports stores parallel deterministic verdicts for multiple family members sharing
 // the exact same extracted product evidence without overwriting prior member judgments.
 type AuditRun struct {
 	ManualFacts    map[string]json.RawMessage    `json:"manual_facts,omitempty"`
+	AccountQuotes  []AccountQuote                `json:"account_quotes,omitempty"`
 	ID             string                        `json:"id"`
 	Status         RunStatus                     `json:"status"`
 	ProfileID      string                        `json:"profile_id"`

@@ -1,0 +1,356 @@
+[
+  {
+    "id": "26_pet_birdcage_missing_specs_no_wash_label",
+    "description": "宠物鸟笼缺参数表与报价：Fail-Closed WARN，绝不触发水洗标 COMPOSITION_MISSING，触发大件退货预警",
+    "profile_id": "household",
+    "extracted": {
+      "title": "鸟笼子防溅玄凤虎皮别墅款",
+      "platform": "jd",
+      "category": "pet",
+      "subcategory": "鹦鹉鸟笼",
+      "pricing": { "quote_stage": "unknown", "listed_price_yuan": 0 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": {},
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_fail_closed": true,
+    "expect_next_hint": true,
+    "must_have_codes": ["PRICE_MISSING", "SPECS_MISSING", "RETURN_BULKY_FREIGHT_WARN"],
+    "must_not_have_codes": ["COMPOSITION_MISSING"]
+  },
+  {
+    "id": "27_pet_birdcage_verified_specs_bulky_warn",
+    "description": "宠物鸟笼参数齐全含防溅尺寸栅距，仍提示大件组装退货运费风险",
+    "profile_id": "household",
+    "extracted": {
+      "title": "玄凤鹦鹉防溅鸟笼 60cm 加粗款",
+      "platform": "jd",
+      "category": "pet",
+      "subcategory": "鹦鹉鸟笼",
+      "key_specs": [
+        { "key": "笼体净尺寸", "value": "60×42×41", "unit": "cm", "confidence": "high" },
+        { "key": "铁丝栅距", "value": "1.2", "unit": "cm", "confidence": "high" },
+        { "key": "主体材质", "value": "低碳钢高温烤漆", "confidence": "high" }
+      ],
+      "domain_checks": [
+        { "item": "铁丝栅距", "status": "verified", "detail": "1.2cm 适合玄凤/虎皮防卡头" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 189, "platform_observed_total_yuan": 169, "item_discount_yuan": 20 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true, "bulky_or_assembly": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_direct_net_cents": 16900,
+    "must_have_codes": ["RETURN_BULKY_FREIGHT_WARN"],
+    "must_not_have_codes": ["COMPOSITION_MISSING", "SPECS_MISSING"]
+  },
+  {
+    "id": "28_pet_birdcage_bar_spacing_risk",
+    "description": "鸟笼动态避坑项标出栅距过宽风险 -> 转为 DOMAIN_CHECK_RISK",
+    "profile_id": "household",
+    "extracted": {
+      "title": "大号鹦鹉笼家用",
+      "platform": "taobao",
+      "category": "pet",
+      "key_specs": [{ "key": "铁丝栅距", "value": "2.4 cm", "confidence": "high" }],
+      "domain_checks": [
+        { "item": "铁丝栅距过宽", "status": "risk", "detail": "2.4cm 对虎皮/玄凤有卡头和越狱风险" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 128, "platform_observed_total_yuan": 128 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_direct_net_cents": 12800,
+    "must_have_codes": ["DOMAIN_CHECK_RISK"],
+    "must_not_have_codes": ["COMPOSITION_MISSING"]
+  },
+  {
+    "id": "29_pet_cat_litter_pass",
+    "description": "豆腐猫砂小件参数、报价与退换保障齐全 -> PASS",
+    "profile_id": "household",
+    "extracted": {
+      "title": "混合豆腐猫砂除臭低尘 6kg",
+      "platform": "pdd",
+      "category": "pet",
+      "unit_spec": { "amount": 6, "unit": "kg" },
+      "key_specs": [
+        { "key": "主要原料", "value": "豌豆纤维 70% + 钠基膨润土 30%", "confidence": "high" },
+        { "key": "净重", "value": "6kg (2.4kg×2.5)", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 48, "platform_observed_total_yuan": 42, "item_discount_yuan": 6 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 4200,
+    "must_not_have_codes": ["COMPOSITION_MISSING", "SPECS_MISSING", "RETURN_BULKY_FREIGHT_WARN"]
+  },
+  {
+    "id": "30_food_pure_milk_pass",
+    "description": "纯牛奶配料干净（生牛乳）+ 保障齐全 -> PASS",
+    "profile_id": "household",
+    "extracted": {
+      "title": "全脂纯牛奶 250ml×12盒 整箱",
+      "platform": "jd",
+      "category": "food",
+      "unit_spec": { "amount": 250, "unit": "ml", "pack_count": 12 },
+      "key_specs": [
+        { "key": "配料表", "value": "生牛乳", "confidence": "high" },
+        { "key": "蛋白质", "value": "3.6g / 100ml", "confidence": "high" },
+        { "key": "保质期", "value": "6 个月", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 39.9, "platform_observed_total_yuan": 36, "item_discount_yuan": 3.9 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 3600,
+    "must_not_have_codes": ["COMPOSITION_MISSING", "FOOD_ADDITIVE_WARN"]
+  },
+  {
+    "id": "31_food_cocoa_substitute_warn",
+    "description": "巧克力配料表检出代可可脂 -> 触发 FOOD_ADDITIVE_WARN",
+    "profile_id": "household",
+    "extracted": {
+      "title": "丝滑黑巧克力礼盒 250g",
+      "platform": "tmall",
+      "category": "food",
+      "unit_spec": { "amount": 250, "unit": "g" },
+      "key_specs": [
+        { "key": "配料表", "value": "白砂糖、代可可脂、可可粉", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 49, "platform_observed_total_yuan": 49 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_direct_net_cents": 4900,
+    "must_have_codes": ["FOOD_ADDITIVE_WARN"]
+  },
+  {
+    "id": "32_food_creamer_coffee_warn",
+    "description": "速溶咖啡含植脂末 -> FOOD_ADDITIVE_WARN",
+    "profile_id": "household",
+    "extracted": {
+      "title": "三合一拿铁咖啡 50条",
+      "platform": "taobao",
+      "category": "food",
+      "key_specs": [
+        { "key": "配料表", "value": "植脂末、白砂糖、速溶咖啡", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 39, "platform_observed_total_yuan": 39 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "must_have_codes": ["FOOD_ADDITIVE_WARN"]
+  },
+  {
+    "id": "33_food_near_expiry_warn",
+    "description": "临期零食自动触发 FOOD_NEAR_EXPIRY_WARN",
+    "profile_id": "household",
+    "extracted": {
+      "title": "临期清仓进口燕麦片 1kg",
+      "platform": "pdd",
+      "category": "food",
+      "unit_spec": { "amount": 1, "unit": "kg" },
+      "key_specs": [
+        { "key": "配料表", "value": "全粒燕麦", "confidence": "high" },
+        { "key": "到期日", "value": "2027-01-15（临期）", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 19.9, "platform_observed_total_yuan": 19.9 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": false, "freight_insurance": false },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_direct_net_cents": 1990,
+    "must_have_codes": ["FOOD_NEAR_EXPIRY_WARN", "RETURN_NO_7DAY"]
+  },
+  {
+    "id": "34_food_fresh_fruit_perishable_note",
+    "description": "生鲜水果提示不支持 7 天无理由",
+    "profile_id": "household",
+    "extracted": {
+      "title": "生鲜冷鲜智利车厘子 JJ 2.5kg",
+      "platform": "jd",
+      "category": "food",
+      "unit_spec": { "amount": 2.5, "unit": "kg" },
+      "key_specs": [{ "key": "果径等级", "value": "JJ 28-30mm", "confidence": "high" }],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 169, "platform_observed_total_yuan": 169 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": false, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "must_have_codes": ["RETURN_PERISHABLE_NOTE"]
+  },
+  {
+    "id": "35_electronics_standard_keyboard_pass",
+    "description": "机械键盘参数、报价与 7 天/运费险齐全 -> PASS",
+    "profile_id": "household",
+    "extracted": {
+      "title": "三模机械键盘 75配列 铝坨坨",
+      "platform": "jd",
+      "category": "electronics",
+      "key_specs": [
+        { "key": "型号", "value": "K75-PRO-CN", "confidence": "high" },
+        { "key": "电池", "value": "4000mAh", "confidence": "high" },
+        { "key": "质保", "value": "官方 1 年联保", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 399, "store_coupon_yuan": 50, "store_coupon_min_spend_yuan": 300, "platform_observed_total_yuan": 349 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 34900,
+    "must_not_have_codes": ["COMPOSITION_MISSING", "ELECTRONICS_VARIANT_WARN"]
+  },
+  {
+    "id": "36_electronics_variant_and_activation_warn",
+    "description": "电商专供版且激活不退 -> 同时提示版本缩水与激活退货限制",
+    "profile_id": "household",
+    "extracted": {
+      "title": "某品牌平板电脑 青春版 电商专供",
+      "platform": "tmall",
+      "category": "electronics",
+      "key_specs": [{ "key": "版本", "value": "8GB+128GB 青春版", "confidence": "high" }],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 1299, "platform_observed_total_yuan": 1299 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true, "opened_non_returnable": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "must_have_codes": ["ELECTRONICS_VARIANT_WARN", "RETURN_ACTIVATION_LIMIT"]
+  },
+  {
+    "id": "37_electronics_monitor_bulky_warn",
+    "description": "27寸显示器自动提示大件退货运费风险",
+    "profile_id": "household",
+    "extracted": {
+      "title": "27英寸 4K IPS 显示器",
+      "platform": "jd",
+      "category": "electronics",
+      "key_specs": [
+        { "key": "分辨率", "value": "3840×2160 60Hz", "confidence": "high" },
+        { "key": "保修", "value": "3 年上门", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 1499, "platform_observed_total_yuan": 1499 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "must_have_codes": ["RETURN_BULKY_FREIGHT_WARN"]
+  },
+  {
+    "id": "38_daily_tissue_unit_price_pass",
+    "description": "日用抽纸规格齐全含 unit_spec -> PASS",
+    "profile_id": "household",
+    "extracted": {
+      "title": "原生木浆 4层抽纸 100抽×24包",
+      "platform": "pdd",
+      "category": "daily",
+      "unit_spec": { "amount": 100, "unit": "sheet", "pack_count": 24 },
+      "key_specs": [
+        { "key": "原料", "value": "100% 原生木浆", "confidence": "high" },
+        { "key": "尺寸", "value": "132×190mm / 4层", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 28.8, "platform_observed_total_yuan": 28.8 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "PASS",
+    "expected_direct_net_cents": 2880,
+    "must_not_have_codes": ["COMPOSITION_MISSING", "SPECS_MISSING"]
+  },
+  {
+    "id": "39_home_low_conf_specs_fail_closed",
+    "description": "家居商品参数表全部低置信度 -> Fail-Closed WARN (SPECS_LOW_CONF)",
+    "profile_id": "household",
+    "extracted": {
+      "title": "桌面收纳盒透明塑料",
+      "platform": "taobao",
+      "category": "home",
+      "key_specs": [{ "key": "材质", "value": "疑似 PET", "confidence": "low" }],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 29.9, "platform_observed_total_yuan": 29.9 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_fail_closed": true,
+    "must_have_codes": ["SPECS_LOW_CONF"],
+    "must_not_have_codes": ["COMPOSITION_MISSING"]
+  },
+  {
+    "id": "40_home_wool_blanket_concept_addition_still_rejects",
+    "description": "非服饰家居羊毛毯宣称羊毛但仅含 3% -> 高价值材质红牌依然拦截 REJECT",
+    "profile_id": "household",
+    "extracted": {
+      "title": "澳洲羊毛加厚保暖盖毯",
+      "platform": "tmall",
+      "category": "home",
+      "key_specs": [{ "key": "尺寸", "value": "150×200cm", "confidence": "high" }],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 299, "platform_observed_total_yuan": 299 },
+      "composition": {
+        "items": [
+          { "name": "聚酯纤维", "percent": 97, "part": "shell" },
+          { "name": "绵羊毛", "percent": 3, "part": "shell" }
+        ],
+        "confidence": "high"
+      },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": true },
+      "style_notes": {}
+    },
+    "expected_verdict": "REJECT",
+    "must_have_codes": ["CONCEPT_ADDITION_WOOL"]
+  },
+  {
+    "id": "41_home_desk_bulky_missing_return",
+    "description": "大件实木电脑桌触发大件退货运费预警 + 缺运费险提醒",
+    "profile_id": "household",
+    "extracted": {
+      "title": "实木电脑桌 140×70cm 家用书桌",
+      "platform": "jd",
+      "category": "home",
+      "key_specs": [
+        { "key": "尺寸", "value": "140×70×75cm", "confidence": "high" },
+        { "key": "材质", "value": "橡胶木指接板", "confidence": "high" }
+      ],
+      "pricing": { "quote_stage": "checkout_preview", "listed_price_yuan": 699, "platform_observed_total_yuan": 699 },
+      "composition": { "items": [], "confidence": "missing" },
+      "size_chart": { "rows": [], "confidence": "missing" },
+      "return_policy": { "seven_day_return": true, "freight_insurance": false },
+      "style_notes": {}
+    },
+    "expected_verdict": "WARN",
+    "expected_direct_net_cents": 69900,
+    "must_have_codes": ["RETURN_BULKY_FREIGHT_WARN", "RETURN_NO_INSURANCE"]
+  }
+]

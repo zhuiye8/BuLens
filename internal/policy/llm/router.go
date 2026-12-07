@@ -166,9 +166,14 @@ func (r *Router) SynthesizeBuyerNote(
 	}
 
 	payload := map[string]any{
-		"audit_report":      report,
-		"style_constraints": profile.StyleConstraints,
-		"demographics":      profile.Demographics,
+		"audit_report": report,
+		"demographics": profile.Demographics,
+	}
+	if len(profile.HouseholdNotes) > 0 {
+		payload["household_notes"] = profile.HouseholdNotes
+	}
+	if report.IsApparel && profile.ProfileMeta.ID != "household" && profile.ProfileMeta.Kind != "household" {
+		payload["style_constraints"] = profile.StyleConstraints
 	}
 	b, _ := json.MarshalIndent(payload, "", "  ")
 	req := GenerateRequest{
@@ -177,7 +182,7 @@ func (r *Router) SynthesizeBuyerNote(
 		SystemPrompt: prompts.BuyerNoteSystem,
 		SchemaName:   "buyer_note",
 		SchemaJSON:   schemas.BuyerNote,
-		UserText:     "请基于以下已算好的审计报告与成员风格偏好输出精炼 JSON 建议：\n" + string(b),
+		UserText:     "请基于以下已算好的审计报告输出精炼日常中文 JSON 建议（非服饰商品 style_match_note 必须为空字符串）：\n" + string(b),
 	}
 
 	var out BuyerNoteResult

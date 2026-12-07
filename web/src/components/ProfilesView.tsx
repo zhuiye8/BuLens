@@ -10,6 +10,8 @@ const names: Record<string, string> = {
   id: '编号',
   active: '当前购买对象',
   display_name: '称呼',
+  kind: '档案类型',
+  household_notes: '家庭通用备忘',
   demographics: '基本资料',
   description: '生活情况',
   height_cm: '身高（cm）',

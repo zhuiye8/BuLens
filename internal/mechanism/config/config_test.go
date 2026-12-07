@@ -26,7 +26,14 @@ func TestManagerCRUDAndValidation(t *testing.T) {
 		t.Fatalf("expected default active profile me, got %s", mgr.ActiveProfile().Profile.ProfileMeta.ID)
 	}
 
-	// Reject deleting last remaining profile.
+	// Reject deleting last remaining profile (delete non-me default profiles in temp dir first).
+	for _, doc := range mgr.ListProfiles() {
+		if doc.Profile.ProfileMeta.ID != "me" {
+			if err := mgr.DeleteProfile(doc.Profile.ProfileMeta.ID); err != nil {
+				t.Fatalf("DeleteProfile %s: %v", doc.Profile.ProfileMeta.ID, err)
+			}
+		}
+	}
 	if err := mgr.DeleteProfile("me"); err == nil {
 		t.Fatal("expected error deleting last remaining profile")
 	}
@@ -91,6 +98,62 @@ category_constraints:
 	badPreview := mgr.PreviewProfileDiff("dad", badYAML)
 	if badPreview.Valid || len(badPreview.Errors) == 0 {
 		t.Fatal("expected invalid range error")
+	}
+
+	// Zero-credential buyer accounts loaded & strictly block secrets/cookies.
+	if len(mgr.ListAccounts()) < 3 {
+		t.Fatalf("expected >= 3 starter buyer accounts, got %d", len(mgr.ListAccounts()))
+	}
+	cookieYAML := `id: "bad_acc"
+label: "测试号"
+platform: "taobao"
+membership: "none"
+cookie: "secret_session=123"
+`
+	if prev := mgr.PreviewAccountDiff("bad_acc", cookieYAML); prev.Valid {
+		t.Fatal("expected cookie field to be rejected in buyer account wallet")
+	}
+	if _, err := mgr.SaveAccount("bad_acc", cookieYAML); err == nil {
+		t.Fatal("expected SaveAccount to reject cookie field")
+	}
+	secretValYAML := `id: "bad_acc2"
+label: "测试号"
+platform: "jd"
+membership: "jd_plus"
+notes: "pt_key=AAJ_fake_token_value"
+`
+	if _, err := mgr.SaveAccount("bad_acc2", secretValYAML); err == nil {
+		t.Fatal("expected SaveAccount to reject pt_key value")
+	}
+
+	momYAML := `id: "mom_taobao"
+label: "老妈淘宝"
+owner: "mom"
+platform: "taobao"
+membership: "none"
+health_note: "fresh_white"
+has_return_freight: true
+balances:
+  coin_max_discount_cents: 800
+  red_packet_cents: 500
+vouchers:
+  - id: "v_new"
+    name: "首单礼金满50减10"
+    layer: "platform_after_discount"
+    min_spend_cents: 5000
+    discount_cents: 1000
+    expires_at: "2027-01-01"
+    enabled: true
+`
+	prev := mgr.PreviewAccountDiff("mom_taobao", momYAML)
+	if !prev.Valid || !prev.IsNew || !prev.Diff.Changed {
+		t.Fatalf("expected valid new account preview, got %+v", prev)
+	}
+	if _, err := mgr.SaveAccount("mom_taobao", momYAML); err != nil {
+		t.Fatalf("SaveAccount mom_taobao: %v", err)
+	}
+	if err := mgr.DeleteAccount("mom_taobao"); err != nil {
+		t.Fatalf("DeleteAccount mom_taobao: %v", err)
 	}
 }
 

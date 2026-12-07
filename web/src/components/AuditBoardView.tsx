@@ -7,18 +7,52 @@ import {
   GitCompareArrows,
   ArrowUpRight,
   Shirt,
+  PawPrint,
+  Cpu,
+  Utensils,
+  Home,
+  Package,
 } from 'lucide-react';
 import type { AuditRun } from '../types';
 import { isTerminalStatus } from '../api';
-import { titleOf, isSample, priceOf, reason } from '../shop';
-import { VerdictStamp, StatusPill, platformLabel, formatTime } from './Primitives';
+import {
+  categoryLabelOf,
+  isApparel,
+  isHouseholdProfile,
+  isSample,
+  lowestQuoteOf,
+  priceOf,
+  reason,
+  titleOf,
+} from '../shop';
+import { VerdictStamp, StatusPill, platformLabel, formatTime, formatCents } from './Primitives';
 import { CompareTable } from './CompareTable';
 
 const captureHints = [
-  { Icon: Tag, name: '看用料', hint: '拍洗标上写百分比的那一面。' },
-  { Icon: Ruler, name: '找尺码', hint: '截下表头、单位和想买的尺码行。' },
-  { Icon: ReceiptText, name: '核价格', hint: '截结算页的商品行，避开地址和手机号。' },
+  { Icon: Tag, name: '看参数与材质', hint: '截规格参数表、配料表或水洗标。' },
+  { Icon: Ruler, name: '核尺寸与规格', hint: '截长宽高/栅距、净含量或尺码表。' },
+  { Icon: ReceiptText, name: '核实付价格', hint: '截结算页商品行，避开地址和手机号。' },
 ];
+
+function CategoryIcon({ cat }: { cat?: string }) {
+  switch (cat) {
+    case 'pants':
+    case 'tops_midlayer':
+    case 'shoes':
+    case 'outerwear':
+      return <Shirt className="row-icon" size={24} strokeWidth={1.4} />;
+    case 'pet':
+      return <PawPrint className="row-icon" size={24} strokeWidth={1.4} />;
+    case 'electronics':
+      return <Cpu className="row-icon" size={24} strokeWidth={1.4} />;
+    case 'food':
+      return <Utensils className="row-icon" size={24} strokeWidth={1.4} />;
+    case 'home':
+      return <Home className="row-icon" size={24} strokeWidth={1.4} />;
+    default:
+      return <Package className="row-icon" size={24} strokeWidth={1.4} />;
+  }
+}
 
 export function AuditBoardView({
   runs,
@@ -92,13 +126,23 @@ export function AuditBoardView({
           )}
         </div>
       )}
-      {filtered.map((r) => (
+      {filtered.map((r) => {
+        const bestQ = lowestQuoteOf(r);
+        const cat = r.report?.category || r.input?.category_hint;
+        const catText = r.report ? categoryLabelOf(cat, r.report.subcategory) : '';
+        const who = isHouseholdProfile(r.profile_id)
+          ? '家里通用'
+          : isApparel(r.report)
+            ? `给${r.profile_name || '家人'}`
+            : r.profile_name || '家里通用';
+        return (
         <article className="shop-row" key={r.id}>
-          <Shirt className="row-icon" size={24} strokeWidth={1.4} />
+          <CategoryIcon cat={cat} />
           <div className="row-main">
             <small>
               {isSample(r) ? '离线示例 · ' : ''}
-              {platformLabel(r.input?.platform || r.report?.platform)} · 给{r.profile_name || '家人'} ·{' '}
+              {catText ? `${catText} · ` : ''}
+              {platformLabel(r.input?.platform || r.report?.platform)} · {who} ·{' '}
               {formatTime(r.created_at)}
             </small>
             <button className="row-title" onClick={() => onInspect(r)}>
@@ -110,7 +154,12 @@ export function AuditBoardView({
             {r.status === 'completed' && r.report ? (
               <>
                 <VerdictStamp verdict={r.report.verdict} />
-                <strong>{priceOf(r.report)}</strong>
+                <strong>{bestQ ? formatCents(bestQ.observed_total_cents) : priceOf(r.report)}</strong>
+                {bestQ && (
+                  <small>
+                    {bestQ.account_label} · {r.account_quotes?.length} 个账号价
+                  </small>
+                )}
               </>
             ) : (
               <StatusPill status={r.status} />
@@ -130,7 +179,8 @@ export function AuditBoardView({
             </button>
           )}
         </article>
-      ))}
+        );
+      })}
     </section>
   );
 }

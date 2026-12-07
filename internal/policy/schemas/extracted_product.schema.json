@@ -19,14 +19,56 @@
       "type": "string",
       "enum": ["taobao", "tmall", "jd", "pdd", "generic", ""]
     },
+    "shop_name": { "type": "string" },
     "category": {
       "type": "string",
-      "enum": ["pants", "tops_midlayer", "shoes", "outerwear", "food", "home", "other"]
+      "enum": ["pants", "tops_midlayer", "shoes", "outerwear", "food", "home", "pet", "electronics", "daily", "other"]
     },
+    "subcategory": { "type": "string" },
     "color_or_sku": { "type": "string" },
     "channel_entry": { "type": "string" },
     "quantity": { "type": "integer" },
     "currency": { "type": "string" },
+    "unit_spec": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["amount", "unit"],
+      "properties": {
+        "amount": { "type": "number" },
+        "unit": { "type": "string" },
+        "pack_count": { "type": "integer" },
+        "raw_text": { "type": "string" }
+      }
+    },
+    "key_specs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value"],
+        "properties": {
+          "key": { "type": "string" },
+          "value": { "type": "string" },
+          "unit": { "type": "string" },
+          "confidence": { "type": "string", "enum": ["high", "medium", "low", "missing", ""] },
+          "evidence_slice": { "type": ["integer", "null"] }
+        }
+      }
+    },
+    "domain_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item", "status", "detail"],
+        "properties": {
+          "item": { "type": "string" },
+          "status": { "type": "string", "enum": ["verified", "missing", "risk", "info"] },
+          "detail": { "type": "string" },
+          "evidence_slices": { "type": "array", "items": { "type": "integer" } }
+        }
+      }
+    },
     "pricing": {
       "type": "object",
       "additionalProperties": false,
@@ -142,6 +184,8 @@
       "properties": {
         "seven_day_return": { "type": ["boolean", "null"] },
         "freight_insurance": { "type": ["boolean", "null"] },
+        "bulky_or_assembly": { "type": ["boolean", "null"] },
+        "opened_non_returnable": { "type": ["boolean", "null"] },
         "notes": { "type": "string" },
         "evidence_slices": { "type": "array", "items": { "type": "integer" } }
       }

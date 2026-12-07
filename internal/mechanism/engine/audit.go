@@ -20,10 +20,16 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 	}
 
 	category := normalizeCategory(ext.Category)
+	isApparel := IsApparelCategory(category)
 	report := AuditReport{
 		ProfileID:           profile.ProfileMeta.ID,
 		ProfileDisplayName:  profile.ProfileMeta.DisplayName,
 		Category:            category,
+		CategoryLabel:       CategoryLabel(category),
+		Subcategory:         strings.TrimSpace(ext.Subcategory),
+		IsApparel:           isApparel,
+		FastPathReason:      strings.TrimSpace(ext.FastPathReason),
+		ShopName:            strings.TrimSpace(ext.ShopName),
 		Title:               strings.TrimSpace(ext.Title),
 		ProductURL:          strings.TrimSpace(ext.URL),
 		Platform:            strings.TrimSpace(ext.Platform),
@@ -75,15 +81,28 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 	report.Pricing.SelectedSKU = report.ColorOrSKU
 	if report.Pricing.ListedPriceCents <= 0 && report.Pricing.ObservedTotalCents == nil {
 		report.MissingFields = append(report.MissingFields, "商品标价与平台显示价均缺失")
-		addHint("请截取选中目标颜色/尺码后的「价格 + 优惠明细」或结算待付预览页。")
+		if isApparel {
+			addHint("请截取选中目标颜色/尺码后的「价格 + 优惠明细」或结算待付预览页。")
+		} else {
+			addHint("请截取选中目标规格后的「价格 + 优惠明细」或结算待付预览页。")
+		}
+		detailMsg := "请先选定规格并截取价格或结算预览页后重审，系统拒绝猜测价格。"
+		if isApparel {
+			detailMsg = "请先选定颜色/尺码并截取价格或结算预览页后重审，系统拒绝猜测价格。"
+		}
 		addFinding(Finding{
 			Code:     "PRICE_MISSING",
 			Severity: "warn",
 			Title:    "未识别到有效报价",
-			Detail:   "请先选定颜色/尺码并截取价格或结算预览页后重审，系统拒绝猜测价格。",
+			Detail:   detailMsg,
 			RuleRef:  "pricing_logic",
 		})
 	} else {
+		baseUnitCents := report.Pricing.DirectNetPriceCents
+		if report.Pricing.ObservedTotalCents != nil && *report.Pricing.ObservedTotalCents > 0 {
+			baseUnitCents = *report.Pricing.ObservedTotalCents
+		}
+		report.UnitPrice = ComputeUnitPrice(ext.UnitSpec, baseUnitCents)
 		if report.Pricing.ObservedMismatch {
 			addFinding(Finding{
 				Code:     "PRICE_MISMATCH_OBSERVED",
@@ -115,39 +134,43 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 		}
 	}
 
-	// 2. Material composition & part-aware concept-addition (< 15%) red flags
+	// 2. Material composition (apparel) OR universal specs & domain pitfall pack (non-apparel)
 	compConf := normalizeConfidence(ext.Composition.Confidence)
 	hasComposition := len(items) > 0 || (category == "shoes" && strings.TrimSpace(ext.Composition.UpperMaterial) != "")
 	titleLower := strings.ToLower(report.Title)
 
-	if rules.FailClosed.RequireCompositionForPass {
-		report.RuleChecksCount++
-		if !hasComposition {
-			report.MissingFields = append(report.MissingFields, "水洗标 / 真实材质成分表缺失")
-			if category == "shoes" {
-				addHint("请截取商品参数表中的「帮面材质 / 鞋底厚度」行。")
-			} else {
-				addHint("请截取详情页底部或吊牌的「水洗标 / 面料成分表」高清局部图。")
+	if isApparel {
+		if rules.FailClosed.RequireCompositionForPass {
+			report.RuleChecksCount++
+			if !hasComposition {
+				report.MissingFields = append(report.MissingFields, "水洗标 / 真实材质成分表缺失")
+				if category == "shoes" {
+					addHint("请截取商品参数表中的「帮面材质 / 鞋底厚度」行。")
+				} else {
+					addHint("请截取详情页底部或吊牌的「水洗标 / 面料成分表」高清局部图。")
+				}
+				addFinding(Finding{
+					Code:     "COMPOSITION_MISSING",
+					Severity: "warn",
+					Title:    "未识别到真实材质成分表",
+					Detail:   "还没看到水洗标或成分百分比，请补一张清晰标签照。",
+					RuleRef:  "fail_closed.require_composition_for_pass",
+				})
+			} else if !confidenceMeets(compConf, rules.FailClosed.MinConfidenceForPass) {
+				report.MissingFields = append(report.MissingFields, "材质标签字迹不清")
+				addHint("水洗标字迹偏糊，请放大或单独框选「面料成分表」局部重截。")
+				addFinding(Finding{
+					Code:           "COMPOSITION_LOW_CONF",
+					Severity:       "warn",
+					Title:          "标签字迹不够清楚",
+					Detail:         "识别结果存在不确定性，建议框选放大后的高清成分表补审。",
+					RuleRef:        "fail_closed.min_confidence_for_pass",
+					EvidenceSlices: ext.Composition.EvidenceSlices,
+				})
 			}
-			addFinding(Finding{
-				Code:     "COMPOSITION_MISSING",
-				Severity: "warn",
-				Title:    "未识别到真实材质成分表",
-				Detail:   "还没看到水洗标或成分百分比，请补一张清晰标签照。",
-				RuleRef:  "fail_closed.require_composition_for_pass",
-			})
-		} else if !confidenceMeets(compConf, rules.FailClosed.MinConfidenceForPass) {
-			report.MissingFields = append(report.MissingFields, "材质标签字迹不清")
-			addHint("水洗标字迹偏糊，请放大或单独框选「面料成分表」局部重截。")
-			addFinding(Finding{
-				Code:           "COMPOSITION_LOW_CONF",
-				Severity:       "warn",
-				Title:          "标签字迹不够清楚",
-				Detail:         "识别结果存在不确定性，建议框选放大后的高清成分表补审。",
-				RuleRef:        "fail_closed.min_confidence_for_pass",
-				EvidenceSlices: ext.Composition.EvidenceSlices,
-			})
 		}
+	} else {
+		evaluateNonApparelPack(&report, ext, rules, addFinding, addHint)
 	}
 
 	// Determine whether part-level annotations (shell vs lining/trim/filling) exist.
@@ -352,12 +375,14 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 	// 4. Return protection checks
 	evaluateReturnPolicy(&report, ext.ReturnPolicy, rules.ReturnPolicy, addFinding)
 
-	// 5. Laundry habit alerts tailored to member profile (checks ALL parts: shell + lining + filling!)
-	evaluateLaundry(&report, items, ext, rules, profile, addFinding)
+	// 5. Laundry habit alerts tailored to member profile (apparel / textile care only)
+	if isApparel || len(items) > 0 {
+		evaluateLaundry(&report, items, ext, rules, profile, addFinding)
+	}
 
-	// 6. Include extractor's own missing notes (deduped)
+	// 6. Include extractor's own missing notes (sanitized & deduped, no raw JSON field names)
 	for _, mn := range ext.MissingNotes {
-		mn = strings.TrimSpace(mn)
+		mn = sanitizeMissingNote(mn)
 		if mn != "" && !slices.Contains(report.MissingFields, mn) {
 			report.MissingFields = append(report.MissingFields, mn)
 		}
@@ -1097,7 +1122,7 @@ func evaluateLaundry(report *AuditReport, items []MaterialEntry, ext ExtractedPr
 		})
 	}
 
-	if len(report.LaundryAlerts) == 0 && len(items) > 0 {
+	if len(report.LaundryAlerts) == 0 && len(items) > 0 && report.IsApparel {
 		report.LaundryAlerts = append(report.LaundryAlerts, LaundryAlert{
 			Severity: "info",
 			Title:    "常规机洗兼容",
@@ -1375,10 +1400,16 @@ func normalizeCategory(cat string) string {
 		return "shoes"
 	case "outerwear", "coat", "jacket", "down_jacket", "外套", "大衣", "羽绒服", "夹克":
 		return "outerwear"
-	case "food", "supplement", "食品", "保健品":
+	case "food", "supplement", "食品", "保健品", "生鲜", "零食", "饮料":
 		return "food"
-	case "home", "家居":
+	case "home", "furniture", "家居", "家装", "家具", "厨具":
 		return "home"
+	case "pet", "pets", "宠物", "宠物用品", "鸟笼":
+		return "pet"
+	case "electronics", "digital", "appliance", "3c", "数码", "家电", "数码家电":
+		return "electronics"
+	case "daily", "consumable", "日用", "日用耗材", "耗材", "清洁":
+		return "daily"
 	default:
 		if c == "" {
 			return "other"
@@ -1457,6 +1488,9 @@ func buildPassReason(r AuditReport) string {
 	}
 	if r.SizeAdvice.RecommendedSize != "" {
 		return fmt.Sprintf("通过：核心材质与约束全绿，推荐 %s 码，%s。", r.SizeAdvice.RecommendedSize, priceStr)
+	}
+	if !r.IsApparel {
+		return fmt.Sprintf("通过：核心参数、价格与退换货保障核验全绿，%s。", priceStr)
 	}
 	return fmt.Sprintf("通过：核心材质、退换货保障与规则核验全绿，%s。", priceStr)
 }

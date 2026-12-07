@@ -7,6 +7,7 @@ import {
   Crop,
   ExternalLink,
   KeyRound,
+  Wallet,
   X,
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
@@ -21,8 +22,20 @@ import {
 
 interface ProfileItem {
   profile: {
-    profile_meta: { id: string; display_name: string; active: boolean };
+    profile_meta: { id: string; display_name: string; active: boolean; kind?: string };
   };
+}
+
+interface AccountItem {
+  account: { id: string; label: string; platform: string; membership: string };
+}
+
+interface RecentRunRef {
+  id: string;
+  status: string;
+  provider_used?: string;
+  input: { title: string };
+  report?: { title: string };
 }
 
 interface StagedCrop {
@@ -39,8 +52,15 @@ interface InlineAuditReport {
   verdict_reason: string;
   profile_id: string;
   profile_display_name: string;
+  category?: string;
+  category_label?: string;
+  subcategory?: string;
+  is_apparel?: boolean;
   title: string;
   color_or_sku?: string;
+  unit_price?: { unit_price_text: string };
+  key_specs?: Array<{ key: string; value: string; unit?: string }>;
+  domain_checks?: Array<{ item: string; status: string; detail: string }>;
   red_flags?: Array<{ code: string; title: string }>;
   warnings?: Array<{ code: string; title: string }>;
   next_screenshot_hints?: string[];
@@ -152,6 +172,12 @@ export function App() {
 
   const [connected, setConnected] = useState(false);
   const [profiles, setProfiles] = useState<ProfileItem[]>([]);
+  const [accounts, setAccounts] = useState<AccountItem[]>([]);
+  const [recentRuns, setRecentRuns] = useState<RecentRunRef[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState('public');
+  const [quoteTargetRunId, setQuoteTargetRunId] = useState('');
+  const [quoteYuan, setQuoteYuan] = useState('');
+  const [quoteBusy, setQuoteBusy] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState('me');
   const [page, setPage] = useState<ScrapedPageData | null>(null);
 
@@ -227,6 +253,28 @@ export function App() {
       setProfiles(data.profiles ?? []);
       const member = data.profiles.find((p) => p.profile.profile_meta.active) ?? data.profiles[0];
       if (member) setSelectedProfile(member.profile.profile_meta.id);
+      try {
+        const [accResp, audResp] = await Promise.all([
+          fetch(clean + '/api/accounts', { headers: { 'X-BuyLens-Token': tok } }),
+          fetch(clean + '/api/audits', { headers: { 'X-BuyLens-Token': tok } }),
+        ]);
+        if (accResp.ok) {
+          const ad = (await accResp.json()) as { accounts?: AccountItem[] };
+          const list = ad.accounts ?? [];
+          setAccounts(list);
+          if (list[0]) setSelectedAccountId(list[0].account.id);
+        }
+        if (audResp.ok) {
+          const rd = (await audResp.json()) as { runs?: RecentRunRef[] };
+          const real = (rd.runs ?? [])
+            .filter((r) => r.status === 'completed' && r.provider_used !== 'mock')
+            .slice(0, 6);
+          setRecentRuns(real);
+          if (real[0]) setQuoteTargetRunId((prev) => prev || real[0]!.id);
+        }
+      } catch {
+        // Non-fatal optional sync
+      }
       setConnected(true);
       setShowAuth(false);
       setFeedback(null);
@@ -526,8 +574,79 @@ export function App() {
     }
   };
 
+  const captureAccountQuote = async () => {
+    if (!connected || !token.trim()) {
+      setShowAuth(true);
+      return;
+    }
+    const targetId = currentRun?.id || quoteTargetRunId;
+    if (!targetId) {
+      setFeedback({ tone: 'warn', text: '请先选一件要记价的商品，或先点「帮我看这件」。' });
+      return;
+    }
+    setQuoteBusy(true);
+    try {
+      let fresh = page;
+      let amount = quoteYuan.trim();
+      if (!amount) {
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const tabId = tabs[0]?.id;
+        if (tabId != null) {
+          fresh = await readActiveTabFresh(tabId);
+          const m = (fresh.priceText || '').match(/(\d+(?:\.\d{1,2})?)/);
+          if (m?.[1]) {
+            amount = m[1];
+            setQuoteYuan(amount);
+          }
+        }
+      }
+      if (!amount) {
+        setFeedback({ tone: 'warn', text: '当前页未自动读出金额，请手动填入实付元数后再点保存。' });
+        return;
+      }
+      const acc = accounts.find((a) => a.account.id === selectedAccountId)?.account;
+      const resp = await fetch(
+        `${serverUrl.replace(/\/+$/, '')}/api/audits/${encodeURIComponent(targetId)}/quotes`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-BuyLens-Token': token.trim(),
+          },
+          body: JSON.stringify({
+            account_id: selectedAccountId,
+            account_label: acc?.label || '公开基准价',
+            platform: fresh?.platform || acc?.platform || '',
+            sku: fresh?.selectedSku || '',
+            channel_entry: fresh?.channelEntry || 'PC网页',
+            quote_stage: fresh?.quoteStage || 'checkout_preview',
+            observed_total_yuan: amount,
+          }),
+        },
+      );
+      if (!resp.ok) {
+        const d = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(d.error || '保存账号报价失败');
+      }
+      setQuoteYuan('');
+      setFeedback({
+        tone: 'pass',
+        text: `已记录「${acc?.label || '公开基准'}」实测价 ¥${amount}（可在工作台凑单算价中对比）`,
+      });
+    } catch (err) {
+      setFeedback({ tone: 'warn', text: shopperError(err, '记录报价失败，请稍后重试。') });
+    } finally {
+      setQuoteBusy(false);
+    }
+  };
+
   const activeReport: InlineAuditReport | undefined =
     currentRun?.member_reports?.[viewMemberId] || currentRun?.report;
+  const activeIsApparel = activeReport
+    ? typeof activeReport.is_apparel === 'boolean'
+      ? activeReport.is_apparel
+      : ['pants', 'tops_midlayer', 'shoes', 'outerwear'].includes(activeReport.category || '')
+    : false;
   const isRunning = currentRun ? !isTerminal(currentRun.status) : false;
   const workbenchUrl = currentRun
     ? `${serverUrl.replace(/\/+$/, '')}/?run=${encodeURIComponent(currentRun.id)}`
@@ -592,7 +711,7 @@ export function App() {
       <section className="panel-start">
         <ScanLine size={27} />
         <h1>这件值得买吗？</h1>
-        <p>{page?.title || '在商品页选好颜色和尺码，就可以开始看。'}</p>
+        <p>{page?.title || '在商品页选好规格后点下方按钮，衣服、宠物、数码、食品都能看。'}</p>
         {!!profiles.length && (
           <div className="member-pills">
             <span>给谁买</span>
@@ -634,7 +753,11 @@ export function App() {
             {currentRun.provider_used === 'mock' ? '离线示例 · ' : ''}
             {activeReport.title}
           </h2>
-          <h3>给{activeReport.profile_display_name}买，值得吗？</h3>
+          <h3>
+            {activeReport.profile_id === 'household'
+              ? '家里通用 · 值得买吗？'
+              : `给${activeReport.profile_display_name}买，值得吗？`}
+          </h3>
           <b style={{ color: verdictStyle.fg }}>
             <verdictStyle.Icon size={17} /> {verdictStyle.label}
           </b>
@@ -642,7 +765,7 @@ export function App() {
             {activeReport.red_flags?.[0]?.title ||
               activeReport.next_screenshot_hints?.[0] ||
               activeReport.warnings?.[0]?.title ||
-              '符合这位家人的购买条件。'}
+              '核心参数与购买条件符合要求。'}
           </p>
           <h3>到手多少钱？</h3>
           <p>
@@ -651,36 +774,60 @@ export function App() {
               ? activeReport.pricing.direct_net_price_text
               : '待核价'}{' '}
             · {activeReport.pricing?.quote_stage_label || '尚未看到结算页'}
+            {activeReport.unit_price ? ` · ${activeReport.unit_price.unit_price_text}` : ''}
           </p>
-          <h3>用料怎么样？</h3>
-          <p>
-            {activeReport.material_summary?.items
-              ?.map((m) =>
-                [
-                  (
-                    {
-                      shell: '面料',
-                      lining: '里料',
-                      filling: '填充',
-                      trim: '辅料',
-                      upper: '鞋面',
-                    } as Record<string, string>
-                  )[m.part || ''],
-                  m.name,
-                  m.percent + '%',
-                ]
-                  .filter(Boolean)
-                  .join(' '),
-              )
-              .join('，') ||
-              activeReport.material_summary?.upper_material ||
-              '请补一张清楚的标签照。'}
-          </p>
-          <h3>穿哪码，怎么洗退？</h3>
-          <p>{activeReport.size_advice?.summary || '尺码待核实。'}</p>
-          {activeReport.laundry_alerts?.map((a) => (
-            <p key={a.title}>{a.title}</p>
-          ))}
+          {activeIsApparel ? (
+            <>
+              <h3>用料怎么样？</h3>
+              <p>
+                {activeReport.material_summary?.items
+                  ?.map((m) =>
+                    [
+                      (
+                        {
+                          shell: '面料',
+                          lining: '里料',
+                          filling: '填充',
+                          trim: '辅料',
+                          upper: '鞋面',
+                        } as Record<string, string>
+                      )[m.part || ''],
+                      m.name,
+                      m.percent + '%',
+                    ]
+                      .filter(Boolean)
+                      .join(' '),
+                  )
+                  .join('，') ||
+                  activeReport.material_summary?.upper_material ||
+                  '请补一张清楚的标签照。'}
+              </p>
+              <h3>穿哪码，怎么洗退？</h3>
+              <p>{activeReport.size_advice?.summary || '尺码待核实。'}</p>
+              {activeReport.laundry_alerts?.map((a) => (
+                <p key={a.title}>{a.title}</p>
+              ))}
+            </>
+          ) : (
+            <>
+              <h3>核心参数与避坑</h3>
+              <p>
+                {activeReport.key_specs?.length
+                  ? activeReport.key_specs
+                      .slice(0, 4)
+                      .map((s) => `${s.key}: ${s.value}${s.unit || ''}`)
+                      .join(' · ')
+                  : '请补一张清晰的规格参数或配料表图。'}
+              </p>
+              {activeReport.domain_checks?.slice(0, 3).map((dc) => (
+                <p key={dc.item}>
+                  [{dc.status === 'verified' ? '已核' : dc.status === 'risk' ? '风险' : '待查'}]{' '}
+                  {dc.item}
+                </p>
+              ))}
+              <h3>售后与退货</h3>
+            </>
+          )}
           <p>{activeReport.return_check?.summary || '退换条件待核实。'}</p>
           <a href={workbenchUrl} target="_blank" rel="noreferrer">
             <ExternalLink size={15} />
@@ -696,8 +843,8 @@ export function App() {
         <div className="member-pills">
           {(
             [
-              ['tag', '水洗标'],
-              ['size_chart', '尺码表'],
+              ['tag', '参数/洗标'],
+              ['size_chart', '尺寸/尺码表'],
               ['promo', '结算价'],
             ] as [CaptureImageRole, string][]
           ).map(([r, n]) => (
@@ -728,6 +875,58 @@ export function App() {
           </button>
         )}
       </section>
+      {connected && (currentRun || recentRuns.length > 0) && (
+        <details open={page?.quoteStage === 'checkout_preview' || page?.quoteStage === 'cart_subtotal'}>
+          <summary>
+            <Wallet size={14} style={{ display: 'inline', verticalAlign: '-2px' }} /> 记当前账号实付价（0 消耗）
+          </summary>
+          <p>适合在购物车/结算页，把不同账号看到的真实价格挂到同一件商品下比价。</p>
+          <div className="member-pills">
+            <span>账号</span>
+            {accounts.map((a) => (
+              <button
+                key={a.account.id}
+                aria-pressed={selectedAccountId === a.account.id}
+                onClick={() => setSelectedAccountId(a.account.id)}
+              >
+                {a.account.label}
+              </button>
+            ))}
+            <button
+              aria-pressed={selectedAccountId === 'public'}
+              onClick={() => setSelectedAccountId('public')}
+            >
+              公开价
+            </button>
+          </div>
+          {!currentRun && recentRuns.length > 0 && (
+            <div className="member-pills">
+              <span>挂到商品</span>
+              {recentRuns.slice(0, 3).map((r) => (
+                <button
+                  key={r.id}
+                  aria-pressed={quoteTargetRunId === r.id}
+                  onClick={() => setQuoteTargetRunId(r.id)}
+                >
+                  {(r.report?.title || r.input.title).slice(0, 12)}
+                </button>
+              ))}
+            </div>
+          )}
+          <label>
+            实付金额（元，留空则自动读当前页）
+            <input
+              inputMode="decimal"
+              value={quoteYuan}
+              placeholder="例如 159.50"
+              onChange={(e) => setQuoteYuan(e.target.value)}
+            />
+          </label>
+          <button disabled={quoteBusy || busy} onClick={() => void captureAccountQuote()}>
+            {quoteBusy ? '正在读取保存…' : '抓当前页 / 保存账号价'}
+          </button>
+        </details>
+      )}
       <details>
         <summary>采集范围</summary>
         <label>

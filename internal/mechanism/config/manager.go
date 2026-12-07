@@ -41,6 +41,7 @@ type Manager struct {
 	rulesRaw    string
 	models      ModelsConfig
 	profiles    map[string]ProfileDocument
+	accounts    map[string]AccountDocument
 	templateRaw string
 }
 
@@ -48,6 +49,7 @@ func NewManager(configDir string) (*Manager, error) {
 	m := &Manager{
 		rootDir:  configDir,
 		profiles: make(map[string]ProfileDocument),
+		accounts: make(map[string]AccountDocument),
 	}
 	if err := m.LoadAll(); err != nil {
 		return nil, err
@@ -140,10 +142,16 @@ func (m *Manager) LoadAll() error {
 		profiles[firstID] = doc
 	}
 
+	accounts, err := loadAccountsDir(m.rootDir)
+	if err != nil {
+		return err
+	}
+
 	m.rules = rules
 	m.rulesRaw = string(rulesBytes)
 	m.models = models
 	m.profiles = profiles
+	m.accounts = accounts
 	m.templateRaw = templateRaw
 	return nil
 }
@@ -633,6 +641,12 @@ func sortedProfileIDs(m map[string]ProfileDocument) []string {
 			return true
 		}
 		if ids[j] == "me" {
+			return false
+		}
+		if ids[i] == "household" {
+			return true
+		}
+		if ids[j] == "household" {
 			return false
 		}
 		return ids[i] < ids[j]

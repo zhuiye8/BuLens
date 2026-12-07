@@ -612,3 +612,122 @@ pre,
   border-radius: 5px;
   font-size: 13px;
 }
+
+/* Phase 2 M1: Universal specs, domain checks, multi-account quotes & basket optimizer */
+.spec-list,
+.domain-check-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.domain-check-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+}
+.dc-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 2px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+}
+.dc-verified .dc-badge {
+  background: var(--pass-bg);
+  color: var(--pass-fg);
+  border-color: var(--pass-border);
+}
+.dc-missing .dc-badge {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: var(--warn-border);
+}
+.dc-risk .dc-badge {
+  background: var(--reject-bg);
+  color: var(--reject-fg);
+  border-color: var(--reject-border);
+}
+.voucher-list,
+.quote-list,
+.basket-pick-list,
+.basket-alloc-list {
+  display: grid;
+  gap: 10px;
+}
+.voucher-card,
+.quote-row,
+.basket-pick-row,
+.basket-campaign-row {
+  padding: 12px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 11px;
+  background: var(--bg-surface);
+}
+.voucher-card.voucher-dim {
+  opacity: 0.58;
+}
+.quote-row,
+.basket-pick-row,
+.basket-campaign-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.quote-row.best,
+.basket-pick-row.selected {
+  border-color: var(--shop-line);
+  background: var(--shop-tint);
+}
+.plan-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.plan-card {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 16px;
+  text-align: left;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  cursor: pointer;
+}
+.plan-card strong {
+  font-size: 24px;
+}
+.plan-card p {
+  font-size: 13px;
+  color: var(--fg-secondary);
+}
+.plan-card.active {
+  background: var(--shop-tint);
+  color: var(--shop-ink);
+  border-color: var(--shop-ink);
+}
+.basket-alloc-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+@media (max-width: 767px) {
+  .plan-cards {
+    grid-template-columns: 1fr;
+  }
+}
+.bl-subtab button {
+  white-space: nowrap;
+  padding-inline: 14px;
+}
