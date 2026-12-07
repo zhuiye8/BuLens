@@ -89,6 +89,7 @@ func (r *Reporter) Update(stage store.RunStatus, message string, mutate func(*st
 		r.mgr.mu.Unlock()
 		return err
 	}
+	run, _ = r.mgr.store.GetRun(r.runID)
 	evType := "stage"
 	if run.Status == store.StatusCompleted {
 		evType = "completed"
@@ -118,7 +119,9 @@ func (m *Manager) Start(initial store.AuditRun, fn WorkFunc) (store.AuditRun, er
 		defer func() {
 			cancel()
 			m.mu.Lock()
-			delete(m.active, initial.ID)
+			if m.active[initial.ID] == aj {
+				delete(m.active, initial.ID)
+			}
 			m.mu.Unlock()
 		}()
 		err := fn(ctx, rep)
@@ -147,7 +150,7 @@ func (m *Manager) finishError(runID string, aj *activeJob, start time.Time, ctx 
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		run.Status = store.StatusFailed
 		run.Error = fmt.Sprintf("任务超时（已超过 %s 上限）", m.timeout)
-		run.ErrorHint = "建议减少单次详情图数量、切至更快的模型档位（如 qwen3.8-flash / deepseek-v4.1-flash）或重试。"
+		run.ErrorHint = "请先选一两张清楚的截图重试，或在设置里选择「快速看」。"
 	} else if errors.Is(err, context.Canceled) {
 		run.Status = store.StatusCanceled
 		run.Error = "任务已停止"
@@ -156,7 +159,7 @@ func (m *Manager) finishError(runID string, aj *activeJob, start time.Time, ctx 
 		run.Error = store.RedactSecrets(err.Error())
 		var hinted interface{ Hint() string }
 		if errors.As(err, &hinted) {
-			run.ErrorHint = hinted.Hint()
+			run.ErrorHint = store.RedactSecrets(hinted.Hint())
 		}
 	}
 	run.Stages = append(run.Stages, store.StageEvent{
@@ -203,14 +206,14 @@ func (m *Manager) Abort(runID string) (store.AuditRun, error) {
 
 // Subscribe returns a buffered SSE channel pre-loaded with the current snapshot and an unsubscribe func.
 func (m *Manager) Subscribe(runID string) (<-chan Event, func(), error) {
+	m.mu.Lock()
 	run, err := m.store.GetRun(runID)
 	if err != nil {
+		m.mu.Unlock()
 		return nil, nil, err
 	}
 	ch := make(chan Event, 32)
 	ch <- Event{Type: "snapshot", Run: run}
-
-	m.mu.Lock()
 	if m.subs[runID] == nil {
 		m.subs[runID] = make(map[chan Event]struct{})
 	}

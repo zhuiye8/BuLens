@@ -11,45 +11,30 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, Glass, Spinner } from 'glisse';
-import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Info,
-  Slash,
-  X,
-  XOctagon,
-} from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, Info, Slash, X, XOctagon } from 'lucide-react';
 import type { RunStatus, Verdict } from '../types';
 
-export function VerdictStamp({
-  verdict,
-  size = 'md',
-}: {
-  verdict: Verdict;
-  size?: 'sm' | 'md' | 'lg';
-}) {
+export function VerdictStamp({ verdict, size = 'md' }: { verdict: Verdict; size?: 'sm' | 'md' | 'lg' }) {
   const cfg = {
     PASS: {
-      label: 'PASS · 通过',
-      short: 'PASS',
+      label: '可以买',
+      short: '可以买',
       bg: 'var(--pass-bg)',
       border: 'var(--pass-border)',
       fg: 'var(--pass-fg)',
       Icon: CheckCircle2,
     },
     WARN: {
-      label: 'WARN · 待核实',
-      short: 'WARN',
+      label: '先核实',
+      short: '先核实',
       bg: 'var(--warn-bg)',
       border: 'var(--warn-border)',
       fg: 'var(--warn-fg)',
       Icon: AlertTriangle,
     },
     REJECT: {
-      label: 'REJECT · 劝退',
-      short: 'REJECT',
+      label: '不建议买',
+      short: '不建议买',
       bg: 'var(--reject-bg)',
       border: 'var(--reject-border)',
       fg: 'var(--reject-fg)',
@@ -57,6 +42,7 @@ export function VerdictStamp({
     },
   }[verdict];
 
+  if (!cfg) return <span>结论待核实</span>;
   const Icon = cfg.Icon;
   const pad =
     size === 'lg'
@@ -113,9 +99,9 @@ export function StatusPill({ status }: { status: RunStatus }) {
   }
   const labelMap: Record<string, string> = {
     queued: '排队中…',
-    slicing: '切片中…',
-    extracting: '视觉抽取中…',
-    auditing: '规则精算中…',
+    slicing: '整理截图…',
+    extracting: '正在读图…',
+    auditing: '核对价格和尺码…',
   };
   return (
     <span
@@ -157,7 +143,7 @@ export interface GlassSelectOption {
 }
 
 /**
- * Custom accessible Liquid Glass Select replacing bare OS <select> dropdowns.
+ * Custom accessible Liquid Glass Select with keyboard navigation and top-layer options.
  * Automatically portals into the nearest open <dialog> (top-layer safe!) or document.body.
  * Implements WAI-ARIA listbox keyboard navigation: ↑/↓, Home/End, Enter/Space, Esc.
  */
@@ -296,8 +282,10 @@ export function GlassSelect({
     const onPointerDown = (e: PointerEvent) => {
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
       if (
-        (triggerRef.current && (path.includes(triggerRef.current) || triggerRef.current.contains(e.target as Node))) ||
-        (listRef.current && (path.includes(listRef.current) || listRef.current.contains(e.target as Node)))
+        (triggerRef.current &&
+          (path.includes(triggerRef.current) || triggerRef.current.contains(e.target as Node))) ||
+        (listRef.current &&
+          (path.includes(listRef.current) || listRef.current.contains(e.target as Node)))
       ) {
         return;
       }
@@ -390,7 +378,7 @@ export function GlassSelect({
         <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
           {icon && <span className="shrink-0 opacity-75 inline-flex">{icon}</span>}
           <span className="truncate">
-            {displayValue ? displayValue(selectedOption) : selectedOption?.label ?? placeholder}
+            {displayValue ? displayValue(selectedOption) : (selectedOption?.label ?? placeholder)}
           </span>
         </span>
         <ChevronDown
@@ -447,7 +435,10 @@ export function GlassSelect({
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{opt.label}</span>
                     {opt.sub && (
-                      <span className="block text-[10.5px] truncate" style={{ color: 'var(--fg-muted)' }}>
+                      <span
+                        className="block text-[10.5px] truncate"
+                        style={{ color: 'var(--fg-muted)' }}
+                      >
                         {opt.sub}
                       </span>
                     )}
@@ -667,7 +658,10 @@ export function ToastStack({
                 {t.title}
               </div>
               {t.detail && (
-                <div className="text-xs mt-0.5 leading-relaxed break-words" style={{ color: 'var(--fg-secondary)' }}>
+                <div
+                  className="text-xs mt-0.5 leading-relaxed break-words"
+                  style={{ color: 'var(--fg-secondary)' }}
+                >
                   {t.detail}
                 </div>
               )}

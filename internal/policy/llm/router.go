@@ -31,7 +31,7 @@ func (r *Router) buildProvider(res config.ResolvedProvider) (Provider, error) {
 	switch res.Config.Driver {
 	case "openai_compat":
 		return NewOpenAICompat(res), nil
-	case "cli_agy", "cli_codex", "cli_claude":
+	case "cli_agy", "cli_codex":
 		return NewCLIHarness(res), nil
 	case "mock":
 		return NewMock(), nil
@@ -282,7 +282,7 @@ func (r *Router) callAndParseJSON(ctx context.Context, res config.ResolvedProvid
 
 	jsonBytes, perr := ExtractJSONObject(resp.RawText)
 	if perr == nil {
-		perr = json.Unmarshal(jsonBytes, dest)
+		perr = schemas.Decode(req.SchemaName, jsonBytes, dest)
 	}
 
 	// Single self-repair retry for malformed JSON (never retry indefinitely).
@@ -298,7 +298,7 @@ func (r *Router) callAndParseJSON(ctx context.Context, res config.ResolvedProvid
 		}
 		if rresp, rerr := prov.GenerateJSON(ctx, repairReq); rerr == nil {
 			if rb, rperr := ExtractJSONObject(rresp.RawText); rperr == nil {
-				if uerr := json.Unmarshal(rb, dest); uerr == nil {
+				if uerr := schemas.Decode(req.SchemaName, rb, dest); uerr == nil {
 					resp.RawText = string(rb)
 					resp.InputTokens += rresp.InputTokens
 					resp.OutputTokens += rresp.OutputTokens
@@ -334,7 +334,7 @@ func (r *Router) callAndParseJSON(ctx context.Context, res config.ResolvedProvid
 		_ = r.store.AppendTrace(rec)
 		return rec.Model, traceID, WithHint(
 			fmt.Errorf("模型输出结构化 JSON 校验失败: %w", perr),
-			"可在 Trace 抽屉查看原始返回，或重试 / 换用支持 strict json_schema 的模型（如 deepseek-flash）。",
+			"请重新识别，或在设置中切换识别方式。",
 		)
 	}
 	_ = r.store.AppendTrace(rec)

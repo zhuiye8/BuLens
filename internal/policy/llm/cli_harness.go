@@ -16,7 +16,7 @@ import (
 	"buylens/internal/mechanism/store"
 )
 
-// CLIHarnessProvider executes local coding/agent CLIs (agy, codex, claude) strictly via
+// CLIHarnessProvider executes local coding/agent CLIs (agy, codex) strictly via
 // exec.CommandContext with explicit argv slices (never shell string interpolation) and
 // kills the full child process tree on cancellation or timeout.
 type CLIHarnessProvider struct {
@@ -110,8 +110,6 @@ func (p *CLIHarnessProvider) GenerateJSON(ctx context.Context, req GenerateReque
 		return p.runAgy(cCtx, found, schemaPath, fullPrompt, req, start)
 	case "cli_codex":
 		return p.runCodex(cCtx, found, tmpDir, schemaPath, fullPrompt, req, start)
-	case "cli_claude":
-		return p.runClaude(cCtx, found, fullPrompt, req, start)
 	default:
 		return GenerateResponse{}, fmt.Errorf("未知 CLI driver: %s", p.res.Config.Driver)
 	}
@@ -198,43 +196,6 @@ func (p *CLIHarnessProvider) runCodex(ctx context.Context, binPath, tmpDir, sche
 	}, nil
 }
 
-func (p *CLIHarnessProvider) runClaude(ctx context.Context, binPath, prompt string, req GenerateRequest, start time.Time) (GenerateResponse, error) {
-	tools := ""
-	if len(req.Images) > 0 {
-		tools = "Read"
-	}
-	args := []string{
-		"-p",
-		"--output-format", "json",
-		"--no-session-persistence",
-		"--disable-slash-commands",
-		"--permission-mode", "plan",
-		"--tools", tools,
-	}
-	if compact := compactJSON(req.SchemaJSON); compact != "" {
-		args = append(args, "--json-schema", compact)
-	}
-	if m := strings.TrimSpace(p.res.Model); m != "" {
-		args = append(args, "--model", m)
-	}
-	if eff := defaultStr(req.ReasoningEffort, p.res.Config.ReasoningEffort); eff != "" {
-		args = append(args, "--effort", eff)
-	}
-	if req.SliceDir != "" && len(req.Images) > 0 {
-		args = append(args, "--add-dir", req.SliceDir)
-	}
-
-	stdout, stderr, err := runCommandTree(ctx, binPath, args, prompt)
-	if err != nil {
-		return GenerateResponse{}, wrapCLIError("claude", err, stdout, stderr)
-	}
-	return GenerateResponse{
-		RawText:    unwrapCLIJSONEnvelope(stdout),
-		Model:      defaultStr(p.res.Model, "claude-default"),
-		DurationMS: time.Since(start).Milliseconds(),
-	}, nil
-}
-
 func composeCLIPrompt(req GenerateRequest, driver string) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(req.SystemPrompt))
@@ -263,7 +224,7 @@ func composeCLIPrompt(req GenerateRequest, driver string) string {
 	return b.String()
 }
 
-// unwrapCLIJSONEnvelope reads structured_output / result / response / text fields emitted by agy/claude `--output-format json`.
+// unwrapCLIJSONEnvelope reads structured_output / result / response / text fields emitted by agy `--output-format json`.
 func unwrapCLIJSONEnvelope(stdout string) string {
 	trimmed := strings.TrimSpace(stdout)
 	if trimmed == "" {

@@ -11,7 +11,7 @@ import (
 )
 
 func runCommandTree(ctx context.Context, binPath string, args []string, stdinText string) (string, string, error) {
-	cmd := exec.Command(binPath, args...)
+	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -19,21 +19,8 @@ func runCommandTree(ctx context.Context, binPath string, args []string, stdinTex
 	if stdinText != "" {
 		cmd.Stdin = strings.NewReader(stdinText)
 	}
-	if err := cmd.Start(); err != nil {
-		return "", "", err
-	}
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			if cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			}
-		case <-done:
-		}
-	}()
-	err := cmd.Wait()
-	close(done)
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	err := cmd.Run()
 	if ctx.Err() != nil {
 		return stdout.String(), stderr.String(), ctx.Err()
 	}

@@ -537,7 +537,7 @@ func providerAvailability(res ResolvedProvider) (bool, string) {
 			return false, fmt.Sprintf("请在 .env 设置 %s", res.Config.APIKeyEnv)
 		}
 		return true, "凭证与端点已就绪"
-	case "cli_agy", "cli_codex", "cli_claude":
+	case "cli_agy", "cli_codex":
 		bin := res.Config.Binary
 		if bin == "" {
 			bin = strings.TrimPrefix(res.Config.Driver, "cli_")

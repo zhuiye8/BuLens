@@ -2,7 +2,7 @@ package prompts
 
 import _ "embed"
 
-const Version = "2026.12.v2"
+const Version = "2026.12.v3"
 
 // Static system prompts placed strictly at prefix positions for automatic prompt caching.
 

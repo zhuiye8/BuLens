@@ -180,6 +180,8 @@ func TestSecurityCSRFAndTokenEnforcement(t *testing.T) {
 			if _, ok := reOut.Run.MemberReports["dad"]; !ok {
 				t.Fatal("new member report 'dad' missing!")
 			}
+			t.Run("核价预览与保存", func(t *testing.T) { testCorrections(t, ts, tok, reOut.Run) })
+
 			return
 		}
 		if detail.Run.Status == store.StatusFailed {
@@ -188,4 +190,102 @@ func TestSecurityCSRFAndTokenEnforcement(t *testing.T) {
 		time.Sleep(60 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for mock audit completion")
+}
+
+func callJSON(t *testing.T, method, path, token string, payload any, status int, out any) {
+	t.Helper()
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(method, path, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-BuyLens-Token", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != status {
+		t.Fatalf("%s returned %d, expected %d", method, resp.StatusCode, status)
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func testCorrections(t *testing.T, ts *httptest.Server, token string, original store.AuditRun) {
+	base := ts.URL + "/api/audits/" + original.ID
+	patch := map[string]any{"revision": original.UpdatedAt, "changes": map[string]any{"observed": "169.09", "partner": "80.50", "freight": "yes", "refund_evidence": false}}
+	var result struct {
+		Run store.AuditRun `json:"run"`
+	}
+	callJSON(t, "POST", base+"/correction", "", patch, 401, nil)
+	callJSON(t, "POST", base+"/correction", token, patch, 200, &result)
+	if result.Run.Report.Pricing.DirectNetPriceCents != 16909 || result.Run.Report.Pricing.BundleApplicable || !result.Run.Report.Pricing.HasRealBasket {
+		t.Fatal("preview did not apply observed price and basket evidence")
+	}
+	callJSON(t, "GET", base, token, nil, 200, &result)
+	if !result.Run.UpdatedAt.Equal(original.UpdatedAt) || result.Run.Report.Pricing.DirectNetPriceCents != original.Report.Pricing.DirectNetPriceCents {
+		t.Fatal("preview changed the saved run")
+	}
+	patch["save"] = true
+	callJSON(t, "POST", base+"/correction", token, patch, 200, &result)
+	var saved struct {
+		Run store.AuditRun `json:"run"`
+	}
+	callJSON(t, "GET", base, token, nil, 200, &saved)
+	if saved.Run.Report.Pricing.DirectNetPriceCents != 16909 || len(saved.Run.TraceIDs) != len(original.TraceIDs) || len(saved.Run.MemberReports) != 2 || saved.Run.MemberReports["me"].Pricing.DirectNetPriceCents != 16909 || saved.Run.Report.Verdict != "REJECT" {
+		t.Fatal("correction lost verdict, kept stale verdicts or called a model")
+	}
+	callJSON(t, "POST", base+"/correction", token, patch, 409, nil)
+	patch["revision"] = saved.Run.UpdatedAt
+	patch["changes"] = map[string]any{"observed": "22..3"}
+	callJSON(t, "POST", base+"/correction", token, patch, 400, nil)
+	patch["changes"] = map[string]any{"materials": []any{map[string]any{"name": "羊毛", "part": "shell", "percent": 101}}}
+	callJSON(t, "POST", base+"/correction", token, patch, 400, nil)
+	patch["changes"] = map[string]any{"sizes": []any{map[string]any{"size": "XL", "length_cm": 101.5, "thigh_width_cm": 36}}, "flat_lay": "flat"}
+	callJSON(t, "POST", base+"/correction", token, patch, 200, &result)
+	if len(result.Run.Extracted.SizeChart.Rows) != 1 || *result.Run.Extracted.SizeChart.Rows[0].LengthCM != 101.5 {
+		t.Fatal("corrected size row missing")
+	}
+	patch["revision"] = result.Run.UpdatedAt
+	patch["changes"] = map[string]any{"materials": []any{}, "sizes": []any{}}
+	callJSON(t, "POST", base+"/correction", token, patch, 200, &result)
+	if result.Run.Report.Verdict == "PASS" || len(result.Run.Report.MissingFields) == 0 {
+		t.Fatal("removing evidence must require supplementation")
+	}
+}
+func TestProfilePreviewRequiresSeparateSave(t *testing.T) {
+	ts, token := setupTestServer(t)
+	raw := "profile_meta: {id: family, display_name: 家人}\ndemographics: {height_cm: 170, weight_kg: 78}\n"
+	payload := map[string]string{"profile_id": "family", "raw_yaml": raw}
+	var preview config.ProfileDiffPreview
+	callJSON(t, "POST", ts.URL+"/api/profiles/preview-diff", token, payload, 200, &preview)
+	if !preview.Valid || !preview.IsNew || !preview.Diff.Changed || preview.Profile.Demographics.HeightCM != 170 {
+		t.Fatal("missing structured before/after preview")
+	}
+	callJSON(t, "GET", ts.URL+"/api/profiles/family", token, nil, 404, nil)
+	callJSON(t, "PUT", ts.URL+"/api/profiles/family", token, payload, 200, nil)
+	var doc config.ProfileDocument
+	callJSON(t, "GET", ts.URL+"/api/profiles/family", token, nil, 200, &doc)
+	if doc.Profile.Demographics.WeightKG != 78 {
+		t.Fatal("confirmed weight was lost")
+	}
+}
+
+func TestPairingChecksActualCredential(t *testing.T) {
+	ts, token := setupTestServer(t)
+	callJSON(t, "POST", ts.URL+"/api/pair", "invalid", nil, 401, nil)
+	var result struct {
+		Profiles []config.ProfileDocument `json:"profiles"`
+	}
+	callJSON(t, "POST", ts.URL+"/api/pair", token, nil, 200, &result)
+	if len(result.Profiles) == 0 {
+		t.Fatal("pairing returned no members")
+	}
 }

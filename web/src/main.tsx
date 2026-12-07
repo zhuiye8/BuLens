@@ -2,6 +2,7 @@ import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import 'glisse/styles.css';
 import './styles/tokens.css';
+import './styles/shopping.css';
 import { App } from './App';
 
 class AppErrorBoundary extends Component<

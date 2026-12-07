@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -14,7 +15,19 @@ func YuanToCents(y float64) int64 {
 	if math.IsNaN(y) || math.IsInf(y, 0) || y <= 0 {
 		return 0
 	}
-	return int64(math.Round(y * 100))
+	// Legacy YAML and JSON express yuan as a decimal. Preserve its shortest
+	// round-tripping spelling, including half-cent values such as 1.005.
+	decimal := strconv.FormatFloat(y, 'f', -1, 64)
+	whole, fraction, _ := strings.Cut(decimal, ".")
+	fraction += "000"
+	cents, err := strconv.ParseInt(whole+fraction[:2], 10, 64)
+	if err != nil || cents == math.MaxInt64 {
+		return 0
+	}
+	if fraction[2] >= '5' {
+		cents++
+	}
+	return cents
 }
 
 // FormatYuan formats integer cents cleanly as ¥123.45.
@@ -105,7 +118,7 @@ func ComputePricing(in PricingInput, allowSplitReturn bool) PricingBreakdown {
 		out.StrikePriceCents = strike
 		out.StrikePriceText = FormatYuan(strike)
 	}
-	if in.PlatformObservedTotalYuan != nil && *in.PlatformObservedTotalYuan > 0 {
+	if in.PlatformObservedTotalYuan != nil && *in.PlatformObservedTotalYuan >= 0 {
 		obs := YuanToCents(*in.PlatformObservedTotalYuan)
 		out.ObservedTotalCents = &obs
 		out.ObservedTotalText = FormatYuan(obs)
@@ -153,6 +166,12 @@ func ComputePricing(in PricingInput, allowSplitReturn bool) PricingBreakdown {
 	}
 	// Parallel threshold baseline (平行优惠门槛统一对照单品优惠价 afterItem).
 	parallelBase := cur
+	if in.HasRealBasket && basketOther > 0 {
+		out.BasketBaseText = FormatYuan(parallelBase + basketOther)
+		if csThreshold > 0 && !in.OfficialInstantOff && parallelBase+basketOther < csThreshold {
+			out.BasketGapText = FormatYuan(csThreshold - parallelBase - basketOther)
+		}
+	}
 
 	// 1a. Store coupon (checked against parallelBase)
 	if storeCoupon > 0 && (storeCouponMin == 0 || parallelBase >= storeCouponMin) {
@@ -277,7 +296,7 @@ func ComputePricing(in PricingInput, allowSplitReturn bool) PricingBreakdown {
 	if hasStoreCoupon {
 		if storeCouponMin == 0 || parallelBase >= storeCouponMin {
 			couponSave = minInt64(storeCoupon, parallelBase)
-		} else if storeCoupon < storeCouponMin {
+		} else if storeCoupon < storeCouponMin && (!in.HasRealBasket || parallelBase+basketOther >= storeCouponMin) {
 			basketDenom := storeCouponMin
 			if in.HasRealBasket && parallelBase+basketOther >= storeCouponMin {
 				basketDenom = parallelBase + basketOther

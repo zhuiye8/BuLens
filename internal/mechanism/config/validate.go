@@ -58,6 +58,11 @@ func ValidateProfile(p *Profile, expectedID string) []ValidationError {
 
 	for cat, fields := range p.CategoryConstraints {
 		for key, val := range fields {
+			if key == "pure_cotton_only" || key == "no_laces" {
+				if _, ok := val.(bool); !ok {
+					errs = append(errs, ValidationError{Field: fmt.Sprintf("category_constraints.%s.%s", cat, key), Message: "请用开关选择是否需要这一条件"})
+				}
+			}
 			if strings.HasSuffix(key, "_range") {
 				r := asRange(val)
 				if !r.Set {
@@ -162,7 +167,7 @@ func ValidateModelsConfig(m *ModelsConfig) []ValidationError {
 					Message: "wire 仅支持 chat_completions | responses | anthropic_messages",
 				})
 			}
-		case "cli_agy", "cli_codex", "cli_claude", "mock":
+		case "cli_agy", "cli_codex", "mock":
 		default:
 			errs = append(errs, ValidationError{
 				Field:   fmt.Sprintf("providers.%s.driver", id),

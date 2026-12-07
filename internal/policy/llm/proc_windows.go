@@ -12,7 +12,7 @@ import (
 )
 
 // runCommandTree launches binary directly with argv slice (never shell-concatenated).
-// For Windows npm shims (*.cmd / *.ps1 like codex / claude), prefers the sibling *.ps1
+// For Windows npm shims (*.cmd / *.ps1 like codex), prefers the sibling *.ps1
 // executed via powershell.exe -File so inline JSON arguments (like --json-schema) are not
 // mangled by cmd.exe quoting rules.
 // On context cancellation or timeout, runs `taskkill /T /F /PID <pid>` to eliminate child process trees.
@@ -31,9 +31,9 @@ func runCommandTree(ctx context.Context, binPath string, args []string, stdinTex
 		psArgs := make([]string, 0, len(args)+5)
 		psArgs = append(psArgs, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", binPath)
 		psArgs = append(psArgs, args...)
-		cmd = exec.Command("powershell.exe", psArgs...)
+		cmd = exec.CommandContext(ctx, "powershell.exe", psArgs...)
 	default:
-		cmd = exec.Command(binPath, args...)
+		cmd = exec.CommandContext(ctx, binPath, args...)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -43,23 +43,16 @@ func runCommandTree(ctx context.Context, binPath string, args []string, stdinTex
 		cmd.Stdin = strings.NewReader(stdinText)
 	}
 
-	if err := cmd.Start(); err != nil {
-		return "", "", err
-	}
-
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			if cmd.Process != nil {
-				_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
-			}
-		case <-done:
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
 		}
-	}()
-
-	err := cmd.Wait()
-	close(done)
+		if err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err != nil {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	err := cmd.Run()
 	if ctx.Err() != nil {
 		return stdout.String(), stderr.String(), ctx.Err()
 	}

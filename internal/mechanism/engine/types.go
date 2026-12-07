@@ -62,9 +62,9 @@ type PricingInput struct {
 	PlatformObservedTotalYuan *float64   `json:"platform_observed_total_yuan,omitempty"` // 平台页面当场算出的真值金额
 	ListedPriceYuan           float64    `json:"listed_price_yuan"`
 	OriginalStrikePriceYuan   *float64   `json:"original_strike_price_yuan,omitempty"`
-	ItemDiscountYuan          float64    `json:"item_discount_yuan,omitempty"`           // 单品立减 / 官方立减
-	OfficialInstantOff        bool       `json:"official_instant_off,omitempty"`         // 官方立减（常与跨店满减互斥）
-	StoreCouponYuan           float64    `json:"store_coupon_yuan,omitempty"`            // 店铺券 / 商品券
+	ItemDiscountYuan          float64    `json:"item_discount_yuan,omitempty"`   // 单品立减 / 官方立减
+	OfficialInstantOff        bool       `json:"official_instant_off,omitempty"` // 官方立减（常与跨店满减互斥）
+	StoreCouponYuan           float64    `json:"store_coupon_yuan,omitempty"`    // 店铺券 / 商品券
 	StoreCouponMinSpendYuan   float64    `json:"store_coupon_min_spend_yuan,omitempty"`
 	StorePromoMutuallyExcl    *bool      `json:"store_promo_mutually_exclusive,omitempty"` // nil -> default true (2026-03-10 淘天同子单店铺券与多件折互斥择优)
 	ExtraCouponYuan           float64    `json:"extra_coupon_yuan,omitempty"`              // 淘金币 / 红包 / 已确认隐藏券
@@ -88,7 +88,7 @@ type CompositionInput struct {
 	DownType        string          `json:"down_type,omitempty"`     // e.g. "白鸭绒" | "白鹅绒"
 	FabricWeightGSM *float64        `json:"fabric_weight_gsm,omitempty"`
 	FabricWeightOz  *float64        `json:"fabric_weight_oz,omitempty"`
-	DownClusterPct  *float64        `json:"down_cluster_pct,omitempty"`  // 仅当水洗标明确标注“绒子含量”时填写！
+	DownClusterPct  *float64        `json:"down_cluster_pct,omitempty"` // 仅当水洗标明确标注“绒子含量”时填写！
 	DownFillWeightG *float64        `json:"down_fill_weight_g,omitempty"`
 	UpperMaterial   string          `json:"upper_material,omitempty"`
 	SoleThicknessCM *float64        `json:"sole_thickness_cm,omitempty"`
@@ -245,6 +245,8 @@ type PriceStep struct {
 }
 
 type PricingBreakdown struct {
+	BasketBaseText          string      `json:"basket_base_text,omitempty"`
+	BasketGapText           string      `json:"basket_gap_text,omitempty"`
 	Currency                string      `json:"currency"`
 	QuoteStage              QuoteStage  `json:"quote_stage"`
 	QuoteStageLabel         string      `json:"quote_stage_label"`

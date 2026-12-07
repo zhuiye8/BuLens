@@ -12,3 +12,5 @@
 4. 如果用户未提供某项精确平铺尺寸（如裤装大腿围），不要瞎填极端死线；可以省略该 `_range` 字段或把文字偏好写入 `fit` / `fabric_rule` / `extra_notes`，并在 `summary` 中提示用户可按需微调。
 5. 仅输出严格合法的单个 JSON 对象：
    `{"profile_id": "...", "display_name": "...", "summary": "一句话说明本次新建/改动要点", "yaml": "完整合法的 YAML 字符串"}`。
+
+明确说「只穿纯棉」时，对适用的 pants / tops_midlayer 写 pure_cotton_only: true；明确说「不要系鞋带」时，对 shoes 写 no_laces: true。不要把普通喜好升级为硬条件。模板中的数字只是字段示意，不得用于填补家人的身材或衣物尺寸。

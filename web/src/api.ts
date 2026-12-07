@@ -90,13 +90,19 @@ export const api = {
     return request(`/api/audits/${encodeURIComponent(id)}`);
   },
 
-  createAuditForm(form: FormData, idempotencyKey?: string): Promise<{ run: AuditRun; deduplicated?: boolean }> {
+  createAuditForm(
+    form: FormData,
+    idempotencyKey?: string,
+  ): Promise<{ run: AuditRun; deduplicated?: boolean }> {
     const headers: Record<string, string> = {};
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     return request('/api/audits', { method: 'POST', body: form, headers });
   },
 
-  createAuditJSON(payload: Record<string, unknown>, idempotencyKey?: string): Promise<{ run: AuditRun; deduplicated?: boolean }> {
+  createAuditJSON(
+    payload: Record<string, unknown>,
+    idempotencyKey?: string,
+  ): Promise<{ run: AuditRun; deduplicated?: boolean }> {
     const headers: Record<string, string> = {};
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     return request('/api/audits', {
@@ -114,6 +120,13 @@ export const api = {
     return request(`/api/audits/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  },
+
+  correctFacts(id: string, revision: string, changes: object, save = false): Promise<{ run: AuditRun }> {
+    return request(`/api/audits/${encodeURIComponent(id)}/correction`, {
+      method: 'POST',
+      body: JSON.stringify({ revision, changes, save }),
     });
   },
 
@@ -188,7 +201,15 @@ export const api = {
     existing_id?: string;
     provider_override?: string;
   }): Promise<{
-    draft: { profile_id: string; display_name: string; summary: string; yaml: string; provider_id: string; model: string; trace_id: string };
+    draft: {
+      profile_id: string;
+      display_name: string;
+      summary: string;
+      yaml: string;
+      provider_id: string;
+      model: string;
+      trace_id: string;
+    };
     preview: ProfileDiffPreview;
   }> {
     return request('/api/profiles/nl-draft', { method: 'POST', body: JSON.stringify(payload) });

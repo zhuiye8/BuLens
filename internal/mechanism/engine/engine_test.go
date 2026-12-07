@@ -193,3 +193,41 @@ func TestEvaluateFailClosedLowConfidence(t *testing.T) {
 		t.Fatalf("expected actionable NextScreenshotHints")
 	}
 }
+
+func TestHalfCentAndBasketThreshold(t *testing.T) {
+	if got := engine.YuanToCents(1.005); got != 101 {
+		t.Errorf("half cent rounded to %d", got)
+	}
+	p := engine.ComputePricing(engine.PricingInput{ListedPriceYuan: 200, StoreCouponYuan: 40, StoreCouponMinSpendYuan: 300, HasRealBasket: true, BasketOtherItemsYuan: 50, HasRefundEvidence: true, CrossStoreThresholdYuan: 300, CrossStoreDiscountYuan: 30}, true)
+	if p.BundleApplicable || p.BasketBaseText != "¥250.00" || p.BasketGapText != "¥50.00" {
+		t.Fatalf("ineligible basket received discount: %+v", p)
+	}
+}
+
+func TestFamilyHardPreferences(t *testing.T) {
+	mgr, err := config.NewManager("../../../config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := mgr.GlobalRules()
+	member := mgr.ActiveProfile().Profile
+	member.CategoryConstraints = map[string]map[string]any{"pants": {"pure_cotton_only": true}, "shoes": {"no_laces": true}}
+	yes := true
+	product := engine.ExtractedProduct{Title: "宽松休闲裤", Category: "pants", Pricing: engine.PricingInput{ListedPriceYuan: 99}, Composition: engine.CompositionInput{Confidence: "high", Items: []engine.MaterialEntry{{Name: "棉", Percent: 80, Part: "shell"}, {Name: "涤纶", Percent: 20, Part: "shell"}}}, ReturnPolicy: engine.ReturnPolicyInput{SevenDayReturn: &yes, FreightInsurance: &yes}}
+	got := engine.Evaluate(product, rules, member)
+	if got.Verdict != engine.VerdictReject {
+		t.Fatal("cotton-only member accepted known blend")
+	}
+	product.Composition.Items = []engine.MaterialEntry{{Name: "棉", Percent: 100, Part: "lining"}}
+	got = engine.Evaluate(product, rules, member)
+	if got.Verdict != engine.VerdictWarn || len(got.MissingFields) == 0 {
+		t.Fatal("lining mistaken for shell")
+	}
+	product.Category = "shoes"
+	product.Title = "休闲鞋"
+	product.StyleNotes.ClosureType = "系带"
+	product.Composition.UpperMaterial = "牛皮"
+	if engine.Evaluate(product, rules, member).Verdict != engine.VerdictReject {
+		t.Fatal("lace requirement ignored")
+	}
+}

@@ -49,6 +49,12 @@ func (m *MockProvider) GenerateJSON(ctx context.Context, req GenerateRequest) (G
 
 	default:
 		ext := mockExtractProduct(req.UserText, len(req.Images))
+		if ext.Composition.Items == nil {
+			ext.Composition.Items = []engine.MaterialEntry{}
+		}
+		if ext.SizeChart.Rows == nil {
+			ext.SizeChart.Rows = []engine.SizeRow{}
+		}
 		b, _ := json.Marshal(ext)
 		return GenerateResponse{RawText: string(b), Model: "mock-deterministic-v1", DurationMS: 120}, nil
 	}

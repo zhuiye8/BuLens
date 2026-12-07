@@ -1,22 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Glass, TabBar } from 'glisse';
-import {
-  ClipboardList,
-  Moon,
-  Plus,
-  SlidersHorizontal,
-  Sun,
-  UserRound,
-  Users,
-} from 'lucide-react';
+import { ClipboardList, Moon, SlidersHorizontal, Sun, UserRound, Users } from 'lucide-react';
 import { api, ApiError, isTerminalStatus, subscribeAuditStream } from './api';
 import type { AuditRun, ModelsPublicView, ProfileDocument } from './types';
 import { AuditBoardView } from './components/AuditBoardView';
-import { AuditDetailDrawer } from './components/AuditDetailDrawer';
-import { NewAuditModal } from './components/NewAuditModal';
+const AuditDetailDrawer = lazy(() =>
+  import('./components/AuditDetailDrawer').then((m) => ({ default: m.AuditDetailDrawer })),
+);
+import { CaptureBox } from './components/CaptureBox';
+import { isSample } from './shop';
 import { ConfirmDialog, GlassSelect, ToastStack, type ToastItem } from './components/Primitives';
-import { ProfilesView } from './components/ProfilesView';
-import { SettingsView } from './components/SettingsView';
+const ProfilesView = lazy(() =>
+  import('./components/ProfilesView').then((m) => ({ default: m.ProfilesView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
 
 type Tab = 'board' | 'profiles' | 'settings';
 type Theme = 'light' | 'dark';
@@ -38,7 +37,7 @@ function readInitialTheme(): Theme {
 export function App() {
   const [tab, setTab] = useState<Tab>('board');
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
-  const [version, setVersion] = useState('0.1.0');
+  const [showSamples, setShowSamples] = useState(false);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState('');
 
@@ -47,7 +46,7 @@ export function App() {
   const [models, setModels] = useState<ModelsPublicView | null>(null);
   const [runs, setRuns] = useState<AuditRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [newAuditOpen, setNewAuditOpen] = useState(false);
+
   const [demoLoading, setDemoLoading] = useState(false);
   const [deleteRunTarget, setDeleteRunTarget] = useState<AuditRun | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -169,8 +168,7 @@ export function App() {
     setLoading(true);
     setBootError('');
     try {
-      const bs = await api.bootstrap();
-      setVersion(bs.version);
+      await api.bootstrap();
       const [profRes, modRes, audRes] = await Promise.all([
         api.listProfiles(),
         api.getModels(),
@@ -197,7 +195,9 @@ export function App() {
           try {
             const single = await api.getAudit(deepRunId);
             if (single.run) {
-              setRuns((prev) => (prev.some((x) => x.id === single.run.id) ? prev : [single.run, ...prev]));
+              setRuns((prev) =>
+                prev.some((x) => x.id === single.run.id) ? prev : [single.run, ...prev],
+              );
               setTab('board');
               setSelectedRunId(single.run.id);
               if (!isTerminalStatus(single.run.status)) ensureStream(single.run.id);
@@ -240,7 +240,7 @@ export function App() {
           const seen = new Set(prev.map((x) => x.id));
           let changed = res.runs.length !== prev.length;
           for (const r of res.runs) {
-            if (!seen.has(r.id)) {
+            if (!seen.has(r.id) || prev.find((x) => x.id === r.id)?.updated_at !== r.updated_at) {
               changed = true;
               if (!isTerminalStatus(r.status)) ensureStream(r.id);
             }
@@ -282,6 +282,14 @@ export function App() {
   // Optimistic pin-to-compare toggle.
   const handleTogglePin = async (run: AuditRun) => {
     const nextPinned = !run.pinned;
+    if (
+      nextPinned &&
+      runs.filter((r) => r.pinned && r.status === 'completed' && (showSamples || !isSample(r))).length >=
+        4
+    ) {
+      pushToast('warn', '一次可以比四件，先移出一件再加。');
+      return;
+    }
     upsertRun({ ...run, pinned: nextPinned });
     try {
       const res = await api.patchAudit(run.id, { pinned: nextPinned });
@@ -296,7 +304,7 @@ export function App() {
     try {
       const res = await api.abortAudit(run.id);
       upsertRun(res.run);
-      pushToast('warn', '已停止审计任务');
+      pushToast('warn', '已停止查看');
     } catch (err) {
       pushToast('reject', err instanceof ApiError ? err.message : '停止任务失败');
     }
@@ -307,7 +315,7 @@ export function App() {
       const res = await api.reauditFull(run.id, { profileId: run.profile_id, providerOverride });
       upsertRun(res.run);
       ensureStream(res.run.id);
-      pushToast('info', '已重新提交审计');
+      pushToast('info', '已重新提交商品');
     } catch (err) {
       pushToast('reject', err instanceof ApiError ? err.message : '重试失败');
     }
@@ -326,7 +334,7 @@ export function App() {
     try {
       await api.deleteAudit(target.id);
       setRuns((prev) => prev.filter((r) => r.id !== target.id));
-      pushToast('info', '已删除审计记录');
+      pushToast('info', '已删除商品记录');
     } catch (err) {
       pushToast('reject', err instanceof ApiError ? err.message : '删除失败');
     }
@@ -364,15 +372,24 @@ export function App() {
         },
       ];
       for (const s of samples) {
-        const { run } = await api.createAuditJSON(s);
+        if (
+          runs.some(
+            (r) =>
+              isSample(r) &&
+              r.profile_id === activeProfileId &&
+              r.input?.title === s.title &&
+              r.status === 'completed',
+          )
+        )
+          continue;
+        const { run } = await api.createAuditJSON(
+          { ...s, source: 'demo' },
+          'demo_' + s.platform + '_' + activeProfileId,
+        );
         upsertRun(run);
         ensureStream(run.id);
       }
-      pushToast(
-        'pass',
-        '已生成 3\u00A0条离线 Mock 示例',
-        '涵盖 REJECT（2.8% 概念羊毛）、PASS（垂感宽直筒）与 WARN（Fail-Closed 缺图）',
-      );
+      pushToast('pass', '已打开示例商品', '可以选两件对比，或打开看购买理由。');
     } catch (err) {
       pushToast('reject', err instanceof ApiError ? err.message : '加载示例失败');
     } finally {
@@ -385,18 +402,22 @@ export function App() {
 
   const desktopNavItems = useMemo(
     () => [
-      { value: 'board', label: '审计看板' },
+      { value: 'board', label: '购物清单' },
       { value: 'profiles', label: '家人档案' },
-      { value: 'settings', label: '模型与扩展' },
+      { value: 'settings', label: '设置' },
     ],
     [],
   );
 
   const mobileNavItems = useMemo(
     () => [
-      { value: 'board', label: '看板', icon: <ClipboardList strokeWidth={1.8} aria-hidden="true" /> },
+      { value: 'board', label: '清单', icon: <ClipboardList strokeWidth={1.8} aria-hidden="true" /> },
       { value: 'profiles', label: '档案', icon: <Users strokeWidth={1.8} aria-hidden="true" /> },
-      { value: 'settings', label: '设置', icon: <SlidersHorizontal strokeWidth={1.8} aria-hidden="true" /> },
+      {
+        value: 'settings',
+        label: '设置',
+        icon: <SlidersHorizontal strokeWidth={1.8} aria-hidden="true" />,
+      },
     ],
     [],
   );
@@ -426,12 +447,25 @@ export function App() {
             className="pointer-events-auto h-8 sm:h-9 px-2.5 sm:px-3 rounded-full inline-flex items-center gap-1.5 sm:gap-2 shrink-0"
             translate="no"
           >
-            <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true" className="shrink-0 sm:w-5 sm:h-5">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 32 32"
+              aria-hidden="true"
+              className="shrink-0 sm:w-5 sm:h-5"
+            >
               <rect width="32" height="32" rx="9" fill="var(--cta-bg)" />
               <circle cx="14.5" cy="14.5" r="6.3" fill="none" stroke="var(--cta-fg)" strokeWidth="2.5" />
-              <path d="M19.4 19.4L24.8 24.8" stroke="var(--pass-solid)" strokeWidth="3" strokeLinecap="round" />
+              <path
+                d="M19.4 19.4L24.8 24.8"
+                stroke="var(--pass-solid)"
+                strokeWidth="3"
+                strokeLinecap="round"
+              />
             </svg>
-            <span className="font-semibold text-[13px] sm:text-[14px] tracking-tight whitespace-nowrap">BuyLens</span>
+            <span className="font-semibold text-[13px] sm:text-[14px] tracking-tight whitespace-nowrap">
+              BuyLens
+            </span>
           </Glass>
 
           {/* Center floating Liquid Glass TabBar (md+) */}
@@ -488,87 +522,83 @@ export function App() {
                 )
               }
             />
-
-            <Button
-              type="button"
-              variant="filled"
-              size="md"
-              className="bl-header-cta"
-              onClick={() => {
-                setTab('board');
-                setNewAuditOpen(true);
-              }}
-              icon={<Plus strokeWidth={2.2} aria-hidden="true" />}
-            >
-              <span className="hidden sm:inline">新建审计</span>
-              <span className="sm:hidden">新建</span>
-            </Button>
           </div>
         </div>
       </header>
 
       {/* Main content container (scrolls smoothly under the floating glass header) */}
       <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-6 pb-24 md:pb-10">
-        {loading ? (
-          <div className="space-y-4">
-            <div className="bl-panel h-24 animate-pulse" />
-            <div className="bl-panel h-60 animate-pulse" />
-          </div>
-        ) : bootError ? (
-          <div
-            role="alert"
-            className="rounded-[var(--radius-lg)] border p-8 text-center space-y-3"
-            style={{
-              backgroundColor: 'var(--reject-bg)',
-              borderColor: 'var(--reject-border)',
-              color: 'var(--reject-fg)',
-            }}
-          >
-            <h1 className="text-base font-semibold">无法连接到 BuyLens 本地服务</h1>
-            <p className="text-xs max-w-md mx-auto">{bootError}</p>
-            <div className="pt-1">
-              <Button type="button" size="md" onClick={() => void boot()}>
-                重新连接
-              </Button>
+        <Suspense fallback={<p role="status">正在打开…</p>}>
+          {!loading && !bootError && (
+            <CaptureBox
+              visible={tab === 'board'}
+              member={activeProfileDoc?.profile.profile_meta.display_name || '自己'}
+              profileId={activeProfileId}
+              offline={models?.slots.vision_extract === 'mock'}
+              onShow={() => setTab('board')}
+              onCreated={(run) => {
+                upsertRun(run);
+                ensureStream(run.id);
+                selectRun(run.id);
+                if (models?.slots.vision_extract === 'mock') setShowSamples(true);
+              }}
+            />
+          )}
+          {loading ? (
+            <div className="space-y-4">
+              <div className="bl-panel h-24 animate-pulse" />
+              <div className="bl-panel h-60 animate-pulse" />
             </div>
-          </div>
-        ) : tab === 'board' ? (
-          <AuditBoardView
-            runs={runs}
-            activeProfileName={activeProfileDoc?.profile.profile_meta.display_name ?? activeProfileId}
-            onOpenNewAudit={() => setNewAuditOpen(true)}
-            onLoadDemoBatch={handleLoadDemoBatch}
-            demoLoading={demoLoading}
-            onInspect={(r) => selectRun(r.id)}
-            onTogglePin={handleTogglePin}
-            onAbort={handleAbort}
-            onRetry={handleRetry}
-            onOpenSettings={() => setTab('settings')}
-          />
-        ) : tab === 'profiles' ? (
-          <ProfilesView
-            profiles={profiles}
-            models={models}
-            onReloadProfiles={loadProfiles}
-            onActivateProfile={handleActivateProfile}
-            onToast={pushToast}
-          />
-        ) : (
-          <SettingsView
-            models={models}
-            onModelsUpdated={setModels}
-            onToast={pushToast}
-          />
-        )}
+          ) : bootError ? (
+            <div
+              role="alert"
+              className="rounded-[var(--radius-lg)] border p-8 text-center space-y-3"
+              style={{
+                backgroundColor: 'var(--reject-bg)',
+                borderColor: 'var(--reject-border)',
+                color: 'var(--reject-fg)',
+              }}
+            >
+              <h1 className="text-base font-semibold">无法连接到 BuyLens 本地服务</h1>
+              <p className="text-xs max-w-md mx-auto">{bootError}</p>
+              <div className="pt-1">
+                <Button type="button" size="md" onClick={() => void boot()}>
+                  重新连接
+                </Button>
+              </div>
+            </div>
+          ) : tab === 'board' ? (
+            <AuditBoardView
+              runs={runs}
+              showSamples={showSamples}
+              onSamples={setShowSamples}
+              onInspect={(r) => selectRun(r.id)}
+              onTogglePin={handleTogglePin}
+              onAbort={handleAbort}
+              onRetry={handleRetry}
+            />
+          ) : tab === 'profiles' ? (
+            <ProfilesView
+              profiles={profiles}
+              onReloadProfiles={loadProfiles}
+              onActivateProfile={handleActivateProfile}
+              onToast={pushToast}
+            />
+          ) : (
+            <SettingsView
+              models={models}
+              onDemo={async () => {
+                await handleLoadDemoBatch();
+                setShowSamples(true);
+                setTab('board');
+              }}
+              demoLoading={demoLoading}
+              onModelsUpdated={setModels}
+              onToast={pushToast}
+            />
+          )}
+        </Suspense>
       </main>
-
-      <footer
-        className="relative z-10 border-t px-4 sm:px-6 py-3.5 mb-16 md:mb-0 text-xs flex flex-wrap items-center justify-between gap-2 max-w-6xl w-full mx-auto"
-        style={{ borderColor: 'var(--border-subtle)', color: 'var(--fg-muted)' }}
-      >
-        <span translate="no">BuyLens v{version} · Local-First (127.0.0.1)</span>
-        <span>确定性整型分精算 · 严格只读采集 · Fail-Closed 拒猜原则</span>
-      </footer>
 
       {/* Mobile Floating iOS 26 Liquid Glass Bottom TabBar (< md) */}
       <nav
@@ -585,47 +615,33 @@ export function App() {
         </div>
       </nav>
 
-      <NewAuditModal
-        open={newAuditOpen}
-        profiles={profiles}
-        activeProfileId={activeProfileId}
-        models={models}
-        onClose={() => setNewAuditOpen(false)}
-        onCreated={(run) => {
-          upsertRun(run);
-          ensureStream(run.id);
-          selectRun(run.id);
-          pushToast('info', '审计任务已启动', '正在实时接收切片与视觉抽取进度…');
-        }}
-        onError={(title, detail) => pushToast('reject', title, detail)}
-      />
-
-      <AuditDetailDrawer
-        run={selectedRun}
-        profiles={profiles}
-        onClose={() => selectRun(null)}
-        onRunUpdated={(updated, sub) => {
-          upsertRun(updated);
-          if (sub) ensureStream(updated.id);
-        }}
-        onRequestDelete={(r) => setDeleteRunTarget(r)}
-        onToast={pushToast}
-      />
+      {selectedRun && (
+        <Suspense fallback={null}>
+          <AuditDetailDrawer
+            key={selectedRun.id}
+            run={selectedRun}
+            profiles={profiles}
+            onClose={() => selectRun(null)}
+            onRunUpdated={(updated, sub) => {
+              upsertRun(updated);
+              if (sub) ensureStream(updated.id);
+            }}
+            onRequestDelete={(r) => setDeleteRunTarget(r)}
+            onToast={pushToast}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={deleteRunTarget !== null}
-        title="删除此条审计记录？"
+        title="删除这件商品的记录？"
         description={`将移除「${deleteRunTarget?.report?.title || deleteRunTarget?.input.title || ''}」及其本地证据切片图片，无法撤销。`}
         confirmLabel="删除记录"
         onConfirm={handleDeleteRunConfirmed}
         onCancel={() => setDeleteRunTarget(null)}
       />
 
-      <ToastStack
-        items={toasts}
-        onDismiss={dismissToast}
-        onPauseChange={handleToastPause}
-      />
+      <ToastStack items={toasts} onDismiss={dismissToast} onPauseChange={handleToastPause} />
     </div>
   );
 }

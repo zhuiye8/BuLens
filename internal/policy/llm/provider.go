@@ -76,6 +76,14 @@ func (e HintedError) Hint() string  { return e.hint }
 // ExtractJSONObject strips optional Markdown fences and isolates the top-level JSON object.
 func ExtractJSONObject(raw string) ([]byte, error) {
 	s := strings.TrimSpace(raw)
+	// Some reasoning endpoints inline their private scratchpad before the final JSON.
+	if strings.HasPrefix(s, "<think>") {
+		if _, body, ok := strings.Cut(s, "</think>"); ok {
+			s = strings.TrimSpace(body)
+		} else {
+			return nil, errors.New("识别服务没有给出完整结果，请重试")
+		}
+	}
 	if s == "" {
 		return nil, errors.New("模型返回空正文（若开启深度思考，请检查 max_tokens 是否足够 ≥ 4096）")
 	}

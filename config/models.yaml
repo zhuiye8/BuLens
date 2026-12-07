@@ -6,9 +6,6 @@
 #   - responses          : POST {base_url}/responses (DeepSeek V4 / OpenAI 2026 推荐)
 #   - anthropic_messages : POST {base_url}/v1/messages (Anthropic 兼容端点)
 #
-# 注意：DeepSeek 旧版别名 deepseek-chat / deepseek-reasoner 已于 2026-07-24 UTC 下线；
-#       现役官方模型为 deepseek-flash (原生视觉+文本) 与 deepseek-v4-pro (纯文本深度思考)。
-
 version: 1
 
 slots:

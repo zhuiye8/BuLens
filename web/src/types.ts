@@ -8,13 +8,7 @@ export type QuoteStage =
   | 'paid_actual'
   | 'unknown';
 
-export type ImageRole =
-  | 'region_crop'
-  | 'tag'
-  | 'size_chart'
-  | 'promo'
-  | 'visible_tab'
-  | 'detail';
+export type ImageRole = 'region_crop' | 'tag' | 'size_chart' | 'promo' | 'visible_tab' | 'detail';
 
 export type MaterialPart = 'shell' | 'lining' | 'filling' | 'trim' | 'upper' | 'unknown';
 
@@ -92,7 +86,7 @@ export interface ModelSlots {
 export interface ProviderPublicView {
   id: string;
   display_name: string;
-  driver: 'openai_compat' | 'cli_agy' | 'cli_codex' | 'cli_claude' | 'mock';
+  driver: 'openai_compat' | 'cli_agy' | 'cli_codex' | 'mock';
   wire?: string;
   effective_base_url?: string;
   base_url_env?: string;
@@ -183,6 +177,8 @@ export interface PriceStep {
 }
 
 export interface PricingBreakdown {
+  basket_base_text?: string;
+  basket_gap_text?: string;
   currency: string;
   quote_stage?: QuoteStage;
   quote_stage_label?: string;

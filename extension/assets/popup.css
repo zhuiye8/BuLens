@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 /*
  * BuyLens Side Panel Extension — Harmonized Optical Stone + Liquid Glass Tokens
@@ -89,7 +89,8 @@ body {
   background-image: var(--canvas-wash);
   background-attachment: fixed;
   color: var(--fg-primary);
-  font-family: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family:
+    'Plus Jakarta Sans', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   font-size: 13px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
@@ -146,4 +147,113 @@ summary:focus-visible {
   .btn-press:active:not(:disabled) {
     transform: none;
   }
+}
+
+.shop-panel {
+  max-width: 38rem;
+  margin: auto;
+  padding: 18px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.shop-panel header,
+.member-pills,
+.crop-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.shop-panel header {
+  justify-content: space-between;
+}
+.shop-panel header b {
+  font-size: 20px;
+}
+.shop-panel section,
+.shop-panel details {
+  margin-top: 18px;
+  padding: 18px 0;
+  border-top: 1px solid var(--border-default);
+}
+.shop-panel .panel-start {
+  background: var(--pass-bg);
+  color: var(--pass-fg);
+  border: 1px solid var(--pass-border);
+  border-radius: 14px;
+  padding: 18px;
+}
+.shop-panel h1 {
+  font-size: 27px;
+  font-weight: 700;
+  margin: 10px 0 4px;
+}
+.shop-panel h2 {
+  font-weight: 650;
+  font-size: 18px;
+}
+.shop-panel h3 {
+  font-size: 15px;
+  font-weight: 650;
+  margin-top: 14px;
+}
+.shop-panel p {
+  line-height: 1.65;
+  margin: 6px 0 12px;
+}
+.shop-panel svg {
+  display: inline;
+  vertical-align: middle;
+}
+.shop-panel button {
+  background: var(--bg-surface);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-default);
+  border-radius: 9px;
+  padding: 6px 11px;
+  min-height: 38px;
+  cursor: pointer;
+  font-weight: 550;
+}
+.shop-panel button:disabled {
+  opacity: 0.6;
+}
+.shop-panel button[aria-pressed='true'] {
+  border-color: var(--pass-solid);
+  color: var(--pass-fg);
+}
+.shop-panel .panel-primary {
+  width: 100%;
+  background: var(--pass-fg);
+  color: var(--bg-surface);
+  min-height: 46px;
+  margin-top: 12px;
+  font-size: 16px;
+}
+.shop-panel label {
+  display: block;
+  margin: 8px 0;
+}
+.shop-panel input[type='password'] {
+  display: block;
+  width: 100%;
+  padding: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+}
+.shop-panel a {
+  color: var(--info-fg);
+  text-decoration: underline;
+}
+.shop-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.crop-preview {
+  margin-top: 8px;
+}
+.panel-note {
+  color: var(--warn-fg);
 }

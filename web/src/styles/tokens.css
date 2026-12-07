@@ -617,7 +617,7 @@
   font-family: var(--font-mono);
 }
 
-/* Tactile micro-press feedback (no transition: all!) */
+/* Tactile micro-press feedback (explicit transition properties) */
 .btn-press {
   transition:
     transform var(--dur-fast) var(--ease-out-quart),

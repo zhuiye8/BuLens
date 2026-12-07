@@ -65,28 +65,29 @@ type RawInputSnapshot struct {
 // MemberReports stores parallel deterministic verdicts for multiple family members sharing
 // the exact same extracted product evidence without overwriting prior member judgments.
 type AuditRun struct {
-	ID              string                        `json:"id"`
-	Status          RunStatus                     `json:"status"`
-	ProfileID       string                        `json:"profile_id"`
-	ProfileName     string                        `json:"profile_name"`
-	Source          string                        `json:"source"` // web | extension | cli
-	IdempotencyKey  string                        `json:"idempotency_key,omitempty"`
-	Pinned          bool                          `json:"pinned"`
-	CreatedAt       time.Time                     `json:"created_at"`
-	UpdatedAt       time.Time                     `json:"updated_at"`
-	DurationMS      int64                         `json:"duration_ms,omitempty"`
-	Input           RawInputSnapshot              `json:"input"`
-	ImageStats      imgproc.Stats                 `json:"image_stats"`
-	Slices          []imgproc.ProcessedSlice      `json:"slices"`
-	Extracted       *engine.ExtractedProduct      `json:"extracted,omitempty"`
-	Report          *engine.AuditReport           `json:"report,omitempty"`
-	MemberReports   map[string]engine.AuditReport `json:"member_reports,omitempty"`
-	Stages          []StageEvent                  `json:"stages"`
-	ProviderUsed    string                        `json:"provider_used,omitempty"`
-	ModelUsed       string                        `json:"model_used,omitempty"`
-	TraceIDs        []string                      `json:"trace_ids,omitempty"`
-	Error           string                        `json:"error,omitempty"`
-	ErrorHint       string                        `json:"error_hint,omitempty"`
+	ManualFacts    map[string]json.RawMessage    `json:"manual_facts,omitempty"`
+	ID             string                        `json:"id"`
+	Status         RunStatus                     `json:"status"`
+	ProfileID      string                        `json:"profile_id"`
+	ProfileName    string                        `json:"profile_name"`
+	Source         string                        `json:"source"` // web | extension | cli
+	IdempotencyKey string                        `json:"idempotency_key,omitempty"`
+	Pinned         bool                          `json:"pinned"`
+	CreatedAt      time.Time                     `json:"created_at"`
+	UpdatedAt      time.Time                     `json:"updated_at"`
+	DurationMS     int64                         `json:"duration_ms,omitempty"`
+	Input          RawInputSnapshot              `json:"input"`
+	ImageStats     imgproc.Stats                 `json:"image_stats"`
+	Slices         []imgproc.ProcessedSlice      `json:"slices"`
+	Extracted      *engine.ExtractedProduct      `json:"extracted,omitempty"`
+	Report         *engine.AuditReport           `json:"report,omitempty"`
+	MemberReports  map[string]engine.AuditReport `json:"member_reports,omitempty"`
+	Stages         []StageEvent                  `json:"stages"`
+	ProviderUsed   string                        `json:"provider_used,omitempty"`
+	ModelUsed      string                        `json:"model_used,omitempty"`
+	TraceIDs       []string                      `json:"trace_ids,omitempty"`
+	Error          string                        `json:"error,omitempty"`
+	ErrorHint      string                        `json:"error_hint,omitempty"`
 }
 
 // TraceRecord captures complete Meta-Harness diagnostics with secrets redacted.
@@ -371,9 +372,9 @@ func NewID(prefix string) string {
 }
 
 var (
-	secretKeyRe = regexp.MustCompile(`(?i)\b(sk-[a-z0-9._-]{8,}|bl_[a-f0-9]{16,})\b`)
+	secretKeyRe = regexp.MustCompile(`(?i)\b(sk-[a-z0-9._-]{8,}|bl_[a-z0-9_-]{8,})\b`)
 	bearerRe    = regexp.MustCompile(`(?i)Bearer\s+[a-z0-9._-]{8,}`)
-	cnPhoneRe   = regexp.MustCompile(`(?:^|[^\d])(1[3-9]\d{9})(?:[^\d]|$)`)
+	cnPhoneRe   = regexp.MustCompile(`1[3-9]\d{9}`)
 )
 
 // RedactSecrets masks API keys, bearer tokens, and accidental mobile numbers before writing errors or traces.
@@ -383,15 +384,7 @@ func RedactSecrets(s string) string {
 	}
 	s = bearerRe.ReplaceAllString(s, "Bearer [REDACTED]")
 	s = secretKeyRe.ReplaceAllString(s, "[REDACTED_KEY]")
-	s = cnPhoneRe.ReplaceAllStringFunc(s, func(match string) string {
-		for i := 0; i <= len(match)-11; i++ {
-			sub := match[i : i+11]
-			if sub[0] == '1' && sub[1] >= '3' && sub[1] <= '9' {
-				return match[:i] + sub[:3] + "****" + sub[7:] + match[i+11:]
-			}
-		}
-		return match
-	})
+	s = cnPhoneRe.ReplaceAllStringFunc(s, func(match string) string { return match[:3] + "****" + match[7:] })
 	return s
 }
 

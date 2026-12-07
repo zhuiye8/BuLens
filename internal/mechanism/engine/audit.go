@@ -107,11 +107,11 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 			addFinding(Finding{
 				Code:     "PROMO_UNCERTAIN",
 				Severity: "warn",
-				Title:    "优惠资格或门槛置信度偏低",
+				Title:    "这张券能不能用，还需看结算页",
 				Detail:   "详情页展示价可能包含未领取券或限人群权益，下单前请截取购物车/结算待付预览页确认。",
 				RuleRef:  "pricing_logic",
 			})
-			addHint("请打开当前 SKU 的「优惠明细」弹窗或结算预览页截图（注意避开手机号/地址）。")
+			addHint("请打开所选规格的「优惠明细」弹窗或结算预览页截图（注意避开手机号/地址）。")
 		}
 	}
 
@@ -133,16 +133,16 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 				Code:     "COMPOSITION_MISSING",
 				Severity: "warn",
 				Title:    "未识别到真实材质成分表",
-				Detail:   "未在已提供的图文切片中找到水洗标或成分百分比，按 Fail-Closed 原则最高给 WARN（照片仅核对标示，无法检测实物成分）。",
+				Detail:   "还没看到水洗标或成分百分比，请补一张清晰标签照。",
 				RuleRef:  "fail_closed.require_composition_for_pass",
 			})
 		} else if !confidenceMeets(compConf, rules.FailClosed.MinConfidenceForPass) {
-			report.MissingFields = append(report.MissingFields, "材质成分表清晰度/置信度不足（low）")
+			report.MissingFields = append(report.MissingFields, "材质标签字迹不清")
 			addHint("水洗标字迹偏糊，请放大或单独框选「面料成分表」局部重截。")
 			addFinding(Finding{
 				Code:           "COMPOSITION_LOW_CONF",
 				Severity:       "warn",
-				Title:          "成分表图片模糊或置信度偏低",
+				Title:          "标签字迹不够清楚",
 				Detail:         "识别结果存在不确定性，建议框选放大后的高清成分表补审。",
 				RuleRef:        "fail_closed.min_confidence_for_pass",
 				EvidenceSlices: ext.Composition.EvidenceSlices,
@@ -295,12 +295,12 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 				MinRequiredPct: minPct,
 				Status:         "concept_addition",
 			})
-			detail := fmt.Sprintf("标题宣称含%s（关键词「%s」），但%s标示占比仅 %.1f%%（低于 %.1f%% 门槛），判定为【概念性添加/智商税】；已剔除材质溢价提示按普通基础材质重估性价比。",
+			detail := fmt.Sprintf("标题宣称含%s（关键词「%s」），但%s标示的占比只有 %.1f%%，低于家人设定的 %.1f%%。不值得为这个材质多付钱。",
 				mat.DisplayName, matchedKW, partLabel, actualPct, minPct)
 			addFinding(Finding{
 				Code:           "CONCEPT_ADDITION_" + strings.ToUpper(mat.ID),
 				Severity:       sev,
-				Title:          fmt.Sprintf("概念性添加：标题写%s，%s仅 %.1f%%", mat.DisplayName, shortPart(partScope), actualPct),
+				Title:          fmt.Sprintf("标题写%s，%s只有 %.1f%%", mat.DisplayName, shortPart(partScope), actualPct),
 				Detail:         detail,
 				RuleRef:        "concept_addition.min_pct",
 				EvidenceSlices: mergeSlices(evidence, ext.Composition.EvidenceSlices),
@@ -338,9 +338,16 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 		report.SizeAdvice = SizeAdvice{
 			Status:  "not_applicable",
 			Unit:    "cm",
-			Summary: fmt.Sprintf("品类「%s」无内置尺码硬死线，已执行通用成分、净价与退换货规则核验。", category),
+			Summary: "这类商品暂无合身建议。",
 		}
 	}
+
+	// Basic family preferences can be set before the shopper owns a measured garment.
+	if report.SizeAdvice.Status == "not_applicable" && (category == "pants" || category == "tops_midlayer") && slices.Contains(rules.FailClosed.RequireSizeChartCats, category) && (len(ext.SizeChart.Rows) == 0 || !confidenceMeets(ext.SizeChart.Confidence, rules.FailClosed.MinConfidenceForPass)) {
+		report.MissingFields = append(report.MissingFields, "清晰的商品尺码表")
+		addHint("请补一张带尺码、尺寸和单位的表格截图。")
+	}
+	evaluateFamilyPreferences(&report, ext, profile, compConf, rules, addFinding, addHint)
 
 	// 4. Return protection checks
 	evaluateReturnPolicy(&report, ext.ReturnPolicy, rules.ReturnPolicy, addFinding)
@@ -370,7 +377,7 @@ func Evaluate(ext ExtractedProduct, rules config.GlobalRules, profile config.Pro
 	case len(report.MissingFields) > 0:
 		report.Verdict = VerdictWarn
 		report.FailClosedCapped = true
-		report.VerdictReason = fmt.Sprintf("待核实：%s（按 Fail-Closed 原则暂不给 PASS）。", report.MissingFields[0])
+		report.VerdictReason = fmt.Sprintf("还需核实：%s。", report.MissingFields[0])
 	default:
 		report.Verdict = VerdictPass
 		report.VerdictReason = buildPassReason(report)
@@ -545,7 +552,7 @@ func evaluatePants(report *AuditReport, ext ExtractedProduct, rules config.Globa
 		addFinding(Finding{
 			Code:           "SIZE_CHART_LOW_CONF",
 			Severity:       "warn",
-			Title:          "尺码表识别置信度偏低",
+			Title:          "尺码表数字看不清",
 			Detail:         "建议补传清晰的平铺尺码表局部截图，避免买错尺码。",
 			RuleRef:        "fail_closed.min_confidence_for_pass",
 			EvidenceSlices: ext.SizeChart.EvidenceSlices,
@@ -630,6 +637,11 @@ func evaluatePants(report *AuditReport, ext ExtractedProduct, rules config.Globa
 	}
 
 	report.RuleChecksCount++
+	if len(rows) > 0 && len(rows[0].Metrics) == 0 {
+		report.SizeAdvice.Status = "not_applicable"
+		report.SizeAdvice.Summary = "家人档案还没有合身衣物的尺寸，暂时无法推荐尺码。"
+		return
+	}
 	bestIdx := pickBestSizeRow(rows)
 	if bestIdx >= 0 && rows[bestIdx].Status != "veto" {
 		rows[bestIdx].Recommended = true
@@ -776,7 +788,7 @@ func evaluateTops(report *AuditReport, ext ExtractedProduct, rules config.Global
 		addFinding(Finding{
 			Code:     "SIZE_CHART_LOW_CONF",
 			Severity: "warn",
-			Title:    "尺码表识别置信度偏低",
+			Title:    "尺码表数字看不清",
 			Detail:   "建议补传清晰尺码表局部图。",
 			RuleRef:  "fail_closed.min_confidence_for_pass",
 		})
@@ -807,6 +819,11 @@ func evaluateTops(report *AuditReport, ext ExtractedProduct, rules config.Global
 			ev.Status = "match"
 		}
 		rows = append(rows, ev)
+	}
+	if len(rows) > 0 && len(rows[0].Metrics) == 0 {
+		report.SizeAdvice.Status = "not_applicable"
+		report.SizeAdvice.Summary = "家人档案还没有合身衣物的尺寸，暂时无法推荐尺码。"
+		return
 	}
 	bestIdx := pickBestSizeRow(rows)
 	if bestIdx >= 0 && rows[bestIdx].Status != "veto" {
@@ -854,9 +871,11 @@ func evaluateShoes(report *AuditReport, ext ExtractedProduct, rules config.Globa
 
 	upper := strings.TrimSpace(ext.Composition.UpperMaterial)
 	if upper == "" && len(ext.Composition.Items) > 0 {
-		parts := make([]string, len(ext.Composition.Items))
-		for i, it := range ext.Composition.Items {
-			parts[i] = it.Name
+		var parts []string
+		for _, it := range ext.Composition.Items {
+			if it.Part == "upper" {
+				parts = append(parts, it.Name)
+			}
 		}
 		upper = strings.Join(parts, " / ")
 		report.MaterialSummary.UpperMaterial = upper
@@ -942,7 +961,7 @@ func evaluateShoes(report *AuditReport, ext ExtractedProduct, rules config.Globa
 		}
 	}
 
-	if shoesRule.FootLengthMM != nil && len(ext.SizeChart.Rows) > 0 {
+	if shoesRule.FootLengthMM != nil {
 		bestSize := ""
 		bestDiff := math.MaxFloat64
 		for _, r := range ext.SizeChart.Rows {
@@ -955,12 +974,17 @@ func evaluateShoes(report *AuditReport, ext ExtractedProduct, rules config.Globa
 				bestSize = r.Size
 			}
 		}
-		if bestSize != "" {
+		if bestSize != "" && confidenceMeets(ext.SizeChart.Confidence, rules.FailClosed.MinConfidenceForPass) {
 			report.SizeAdvice.Status = "match"
 			report.SizeAdvice.RecommendedSize = bestSize
 			report.SizeAdvice.Summary = fmt.Sprintf("按脚长 %.0f mm 匹配推荐 %s 码。", *shoesRule.FootLengthMM, bestSize)
 			return
 		}
+		report.SizeAdvice.Status = "missing"
+		report.SizeAdvice.Summary = "还缺能看清脚长与鞋码对应关系的表格。"
+		report.MissingFields = append(report.MissingFields, "鞋码和脚长对照表")
+		addHint("请截下鞋码、适合脚长和单位。")
+		return
 	}
 	report.SizeAdvice.Status = "not_applicable"
 	report.SizeAdvice.Summary = "鞋履按常规码或实测脚长（mm）选购，建议确认是否偏大半码/偏窄。"
@@ -1106,7 +1130,9 @@ func filterShellItems(items []MaterialEntry) ([]MaterialEntry, bool) {
 			shell = append(shell, it)
 		}
 	}
-	return shell, len(shell) > 0
+	// Explicit lining or trim cannot stand in for an unseen shell.
+	hasParts := slices.ContainsFunc(items, func(it MaterialEntry) bool { return it.Part != "" && it.Part != "unknown" })
+	return shell, hasParts
 }
 
 func shortPart(scope string) string {
@@ -1433,4 +1459,40 @@ func buildPassReason(r AuditReport) string {
 		return fmt.Sprintf("通过：核心材质与约束全绿，推荐 %s 码，%s。", r.SizeAdvice.RecommendedSize, priceStr)
 	}
 	return fmt.Sprintf("通过：核心材质、退换货保障与规则核验全绿，%s。", priceStr)
+}
+
+func evaluateFamilyPreferences(report *AuditReport, ext ExtractedProduct, p config.Profile, confidence string, rules config.GlobalRules, add func(Finding), hint func(string)) {
+	prefs := p.CategoryConstraints[report.Category]
+	cotton, _ := prefs["pure_cotton_only"].(bool)
+	if cotton && (report.Category == "pants" || report.Category == "tops_midlayer") {
+		shell, _ := filterShellItems(ext.Composition.Items)
+		foundCotton := 0.0
+		other := false
+		for _, m := range shell {
+			switch strings.TrimSpace(m.Name) {
+			case "棉", "棉纤维", "纯棉", "长绒棉", "棉花":
+				foundCotton += m.Percent
+			default:
+				other = other || m.Percent > 0
+			}
+		}
+		if len(shell) == 0 || !confidenceMeets(confidence, rules.FailClosed.MinConfidenceForPass) || (!other && foundCotton != 100) {
+			report.MissingFields = append(report.MissingFields, "主面料是否为纯棉")
+			hint("请截写有面料部位和棉含量的标签。")
+		} else if other {
+			add(Finding{Code: "PROFILE_COTTON_ONLY", Severity: "reject", Title: "这件是混纺或其他面料，家人只穿纯棉", Detail: "已按洗标上的主面料核对。"})
+		}
+	}
+	noLaces, _ := prefs["no_laces"].(bool)
+	if report.Category == "shoes" && noLaces {
+		closure := strings.TrimSpace(ext.StyleNotes.ClosureType)
+		switch {
+		case containsAny(closure, []string{"免系", "不用系", "一脚蹬", "魔术贴", "无鞋带", "松紧带"}):
+		case containsAny(closure, []string{"系带", "系鞋带", "绑带"}):
+			add(Finding{Code: "PROFILE_LACES", Severity: "reject", Title: "这双鞋需要系鞋带", Detail: "家人档案里选了免系带。"})
+		default:
+			report.MissingFields = append(report.MissingFields, "鞋子是否需要系带")
+			hint("请补截鞋子的闭合方式，例如一脚蹬或系带。")
+		}
+	}
 }

@@ -216,6 +216,8 @@ func (s *Server) handlePingProvider(w http.ResponseWriter, r *http.Request) {
 		writeConfigError(w, err)
 		return
 	}
+	res.Message = store.RedactSecrets(res.Message)
+	res.Hint = store.RedactSecrets(res.Hint)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -401,6 +403,8 @@ func (s *Server) handleAbortAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReaudit(w http.ResponseWriter, r *http.Request) {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	runID := r.PathValue("id")
 	existing, err := s.store.GetRun(runID)
@@ -494,9 +498,11 @@ func (s *Server) handleReaudit(w http.ResponseWriter, r *http.Request) {
 	// Fast path: zero-cost deterministic re-evaluation preserving ALL prior member reports!
 	if len(rawImgs) == 0 && !reextract && existing.Extracted != nil && existing.Status == store.StatusCompleted {
 		rules, _ := s.cfg.GlobalRules()
-		if existing.MemberReports == nil {
-			existing.MemberReports = make(map[string]engine.AuditReport)
+		reports := make(map[string]engine.AuditReport)
+		for id, rep := range existing.MemberReports {
+			reports[id] = rep
 		}
+		existing.MemberReports = reports
 		// Preserve legacy primary report under its original member key if not yet indexed.
 		if existing.Report != nil && existing.ProfileID != "" {
 			if _, has := existing.MemberReports[existing.ProfileID]; !has {
@@ -535,6 +541,7 @@ func (s *Server) handleReaudit(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "SAVE_FAILED", err.Error(), "")
 			return
 		}
+		existing, _ = s.store.GetRun(existing.ID)
 		writeJSON(w, http.StatusOK, map[string]any{"run": existing, "instant": true})
 		return
 	}
@@ -547,6 +554,8 @@ func (s *Server) handleReaudit(w http.ResponseWriter, r *http.Request) {
 			existing.Input.UserNote = extraNote
 		}
 	}
+	existing.MemberReports = nil
+	existing.Report = nil
 	existing.Status = store.StatusQueued
 	existing.ProfileID = profileDoc.Profile.ProfileMeta.ID
 	existing.ProfileName = profileDoc.Profile.ProfileMeta.DisplayName
@@ -569,9 +578,15 @@ func (s *Server) handleReaudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePatchAudit(w http.ResponseWriter, r *http.Request) {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
 	run, err := s.store.GetRun(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "审计记录不存在", "")
+		return
+	}
+	if !run.Status.IsTerminal() {
+		writeError(w, 409, "RUN_ACTIVE", "请等这件商品看完后再选入对比", "")
 		return
 	}
 	var body struct {
@@ -588,10 +603,13 @@ func (s *Server) handlePatchAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "SAVE_FAILED", err.Error(), "")
 		return
 	}
+	run, _ = s.store.GetRun(run.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
 func (s *Server) handleDeleteAudit(w http.ResponseWriter, r *http.Request) {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
 	id := r.PathValue("id")
 	_, _ = s.jobs.Abort(id)
 	if err := s.store.DeleteRun(id); err != nil {

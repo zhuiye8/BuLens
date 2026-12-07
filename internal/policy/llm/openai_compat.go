@@ -56,20 +56,20 @@ func (p *OpenAICompatProvider) ensureReady() error {
 	if p.res.BaseURL == "" {
 		return WithHint(
 			fmt.Errorf("Provider %q 未配置 Base URL", p.res.ID),
-			fmt.Sprintf("请在 .env 设置 %s 或在「模型与扩展」中填写端点地址。", p.res.Config.BaseURLEnv),
+			fmt.Sprintf("请在 .env 设置 %s 或在「设置」中填写端点地址。", p.res.Config.BaseURLEnv),
 		)
 	}
 	if p.res.Model == "" {
 		return WithHint(
 			fmt.Errorf("Provider %q 未配置模型名称", p.res.ID),
-			"请在「模型与扩展」或 .env 中填写有效模型 ID（如 qwen4-max / deepseek-flash）。",
+			"请在「设置」或 .env 中填写有效模型 ID（如 qwen4-max / deepseek-flash）。",
 		)
 	}
 	isLocal := strings.Contains(p.res.BaseURL, "127.0.0.1") || strings.Contains(p.res.BaseURL, "localhost")
 	if p.res.APIKey == "" && !isLocal {
 		return WithHint(
 			fmt.Errorf("Provider %q 缺少 API Key", p.res.ID),
-			fmt.Sprintf("请在项目根目录 .env 中设置 %s 后重启，或切换至 cli_agy / cli_codex / cli_claude / mock。", p.res.Config.APIKeyEnv),
+			fmt.Sprintf("请在项目根目录 .env 中设置 %s 后重启，或在设置里选择离线示例。", p.res.Config.APIKeyEnv),
 		)
 	}
 	return nil
@@ -105,7 +105,7 @@ func (p *OpenAICompatProvider) GenerateJSON(ctx context.Context, req GenerateReq
 	if len(req.Images) > 0 && !p.res.Config.SupportsVision {
 		return GenerateResponse{}, WithHint(
 			fmt.Errorf("模型 %s (%s) 不支持图片输入", p.res.Model, p.res.ID),
-			"请将 vision_extract 槽位切换为支持视觉的模型（如 qwen4-max / deepseek-v4.1-flash / deepseek-flash / cli_codex / cli_agy）。",
+			"请打开设置，选择「快速看」或「仔细看」后重试。",
 		)
 	}
 
@@ -619,7 +619,7 @@ func formatHTTPError(res config.ResolvedProvider, status int, body []byte) error
 	lower := strings.ToLower(snippet)
 	if (status == http.StatusForbidden || status == http.StatusBadRequest || status == http.StatusUnauthorized) &&
 		(strings.Contains(lower, "coding") || strings.Contains(lower, "token plan") || strings.Contains(lower, "token-plan") || strings.Contains(lower, "client") || strings.Contains(lower, "user-agent") || strings.Contains(lower, "whitelist")) {
-		return WithHint(baseErr, "该 Token Plan 订阅端点可能仅允许官方支持的交互式 CLI 客户端调用。建议在「模型与扩展」将槽位切换为 cli_codex / cli_claude / cli_agy，或改用按量付费 API Key / DeepSeek 官方 Key。")
+		return WithHint(baseErr, "该 Token Plan 订阅端点可能仅允许官方支持的交互式 CLI 客户端调用。建议在「设置」将槽位切换为 可用的识别方式，或改用按量付费 API Key / DeepSeek 官方 Key。")
 	}
 	switch status {
 	case http.StatusUnauthorized:

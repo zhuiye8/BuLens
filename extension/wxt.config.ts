@@ -8,7 +8,7 @@ export default defineConfig({
   }),
   manifest: {
     name: 'BuyLens 买手透视镜',
-    description: 'Chrome/Edge 侧边栏原地出结论：严格只读采集当前商品 SKU、报价阶段与详情图（含 AVIF 本地转码与框选洗标/尺码表截图）。',
+    description: '给家人挑商品。在商品页点一下，看价格、材质、尺码和退换条件。',
     version: '0.2.0',
     action: {
       default_title: '打开 BuyLens 买手侧边栏',

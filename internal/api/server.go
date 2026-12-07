@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"buylens/internal/mechanism/config"
@@ -23,6 +24,7 @@ const AppVersion = "0.1.0"
 
 // Server exposes BuyLens REST + SSE APIs and optionally serves the built Web UI.
 type Server struct {
+	editMu     sync.Mutex
 	cfg        *config.Manager
 	store      *store.Store
 	jobs       *jobs.Manager
@@ -57,6 +59,7 @@ func (s *Server) registerRoutes() {
 
 	// Profiles CRUD & NL HITL editing
 	s.mux.HandleFunc("GET /api/profiles", s.handleListProfiles)
+	s.mux.HandleFunc("POST /api/pair", s.handleListProfiles)
 	s.mux.HandleFunc("GET /api/profiles/template", s.handleProfileTemplate)
 	s.mux.HandleFunc("GET /api/profiles/{id}", s.handleGetProfile)
 	s.mux.HandleFunc("POST /api/profiles/{id}/activate", s.handleActivateProfile)
@@ -85,6 +88,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/audits/{id}", s.handlePatchAudit)
 	s.mux.HandleFunc("DELETE /api/audits/{id}", s.handleDeleteAudit)
 	s.mux.HandleFunc("GET /api/audits/{id}/slices/{filename}", s.handleServeSlice)
+
+	s.mux.HandleFunc("POST /api/audits/{id}/correction", s.handleCorrection)
 
 	// Traces
 	s.mux.HandleFunc("GET /api/traces", s.handleListTraces)
@@ -174,6 +179,25 @@ func (s *Server) runAuditPipeline(
 	extRes, err := s.router.ExtractProduct(ctx, runID, input, allSlices, sliceDir, providerOverride)
 	if err != nil {
 		return err
+	}
+
+	// Supplemental extraction may fill gaps but keeps facts checked by the shopper.
+	saved, err := s.store.GetRun(runID)
+	if err != nil {
+		return err
+	}
+	if len(saved.ManualFacts) > 0 {
+		data, err := json.Marshal(saved.ManualFacts)
+		if err != nil {
+			return err
+		}
+		var manual factChanges
+		if err = json.Unmarshal(data, &manual); err != nil {
+			return err
+		}
+		if err = manual.apply(&extRes.Product); err != nil {
+			return err
+		}
 	}
 
 	// Stage 3: 100% Deterministic rules & net-price engine
@@ -293,13 +317,16 @@ func writeError(w http.ResponseWriter, status int, code, msg, hint string) {
 	writeJSON(w, status, apiError{
 		Error: store.RedactSecrets(msg),
 		Code:  code,
-		Hint:  hint,
+		Hint:  store.RedactSecrets(hint),
 	})
 }
 
 func writeConfigError(w http.ResponseWriter, err error) {
 	var vf config.ValidationFailedError
 	if errors.As(err, &vf) {
+		for i := range vf.Errors {
+			vf.Errors[i].Message = store.RedactSecrets(vf.Errors[i].Message)
+		}
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:   "配置校验失败，请修正以下字段",
 			Code:    "VALIDATION_FAILED",

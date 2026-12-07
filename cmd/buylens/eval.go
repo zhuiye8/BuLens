@@ -38,7 +38,7 @@ func runEval(args []string) int {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
 	configDir := fs.String("config", "config", "Config directory")
 	evalDir := fs.String("dir", "evals", "Directory containing golden anchor JSON fixtures")
-	minCases := fs.Int("min-cases", 12, "Minimum required anchor cases (guards against vacuously true runs)")
+	minCases := fs.Int("min-cases", 25, "Minimum required anchor cases (guards against vacuously true runs)")
 	_ = fs.Parse(args)
 
 	cfgMgr, err := config.NewManager(*configDir)
@@ -86,7 +86,7 @@ func runEval(args []string) int {
 		}
 	}
 
-	if len(cases) < *minCases {
+	if len(cases) == 0 || len(cases) < *minCases {
 		fmt.Fprintf(os.Stderr, "FAIL vacuously true guard: loaded %d cases, require >= %d\n", len(cases), *minCases)
 		return 1
 	}

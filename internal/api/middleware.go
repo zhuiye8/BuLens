@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/subtle"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -36,12 +37,12 @@ func (s *Server) withSecurity(next http.Handler) http.Handler {
 				}
 			} else if requiresToken(r) {
 				tok := strings.TrimSpace(r.Header.Get("X-BuyLens-Token"))
-				if tok == "" {
+				if tok == "" && r.Method == http.MethodGet {
 					// Support EventSource / <img> query token if explicitly attached.
 					tok = strings.TrimSpace(r.URL.Query().Get("token"))
 				}
 				if subtle.ConstantTimeCompare([]byte(tok), []byte(s.localToken)) != 1 {
-					writeError(w, http.StatusUnauthorized, "INVALID_LOCAL_TOKEN", "缺少或无效的本地安全令牌 (X-BuyLens-Token)", "请在 BuyLens Web 面板「模型与扩展」复制本地令牌并粘贴到浏览器扩展设置中。")
+					writeError(w, http.StatusUnauthorized, "INVALID_LOCAL_TOKEN", "配对码无效，请重新连接", "请在 BuyLens Web 面板「设置」复制配对码并粘贴到浏览器扩展设置中。")
 					return
 				}
 			}
@@ -76,11 +77,13 @@ func isAllowedOrigin(origin string) bool {
 }
 
 func isLoopbackOrigin(origin string) bool {
-	o := strings.ToLower(strings.TrimSpace(origin))
-	return o == "http://127.0.0.1" ||
-		strings.HasPrefix(o, "http://127.0.0.1:") ||
-		o == "http://localhost" ||
-		strings.HasPrefix(o, "http://localhost:") ||
-		o == "http://[::1]" ||
-		strings.HasPrefix(o, "http://[::1]:")
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }

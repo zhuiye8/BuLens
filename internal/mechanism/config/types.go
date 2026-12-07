@@ -210,7 +210,7 @@ type ModelSlots struct {
 
 type ProviderConfig struct {
 	DisplayName        string   `yaml:"display_name" json:"display_name"`
-	Driver             string   `yaml:"driver" json:"driver"` // openai_compat | cli_agy | cli_codex | cli_claude | mock
+	Driver             string   `yaml:"driver" json:"driver"` // openai_compat | cli_agy | cli_codex | mock
 	Wire               string   `yaml:"wire,omitempty" json:"wire,omitempty"` // chat_completions | responses | anthropic_messages
 	BaseURL            string   `yaml:"base_url,omitempty" json:"base_url,omitempty"`
 	BaseURLEnv         string   `yaml:"base_url_env,omitempty" json:"base_url_env,omitempty"`

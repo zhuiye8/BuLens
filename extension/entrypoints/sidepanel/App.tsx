@@ -1,26 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  Camera,
   CheckCircle2,
+  AlertTriangle,
+  XOctagon,
+  ScanLine,
   Crop,
   ExternalLink,
   KeyRound,
-  Loader2,
-  RefreshCw,
-  Send,
-  ShieldCheck,
-  StopCircle,
-  Trash2,
-  Users,
-  WashingMachine,
-  XOctagon,
+  X,
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import {
   collectReadOnlyProductDOM,
   startRegionCropOverlay,
-  type CandidateImage,
   type CaptureImageRole,
   type CropRectResult,
   type QuoteStage,
@@ -35,6 +27,7 @@ interface ProfileItem {
 
 interface StagedCrop {
   id: string;
+  url: string;
   name: string;
   role: CaptureImageRole;
   label: string;
@@ -62,7 +55,12 @@ interface InlineAuditReport {
     status: string;
     summary: string;
   };
+  return_check?: { summary?: string };
   pricing?: {
+    listed_price_cents?: number;
+    observed_platform_total_cents?: number;
+    has_real_basket?: boolean;
+    has_refund_evidence?: boolean;
     quote_stage_label: string;
     direct_net_price_text: string;
     observed_platform_total_text?: string;
@@ -80,6 +78,7 @@ interface InlineRun {
   status: string;
   profile_id: string;
   profile_name: string;
+  provider_used?: string;
   error?: string;
   error_hint?: string;
   slices?: Array<{ index: number; filename: string; role?: string }>;
@@ -109,6 +108,14 @@ const PLAT_LABEL: Record<string, string> = {
 
 function isTerminal(status: string): boolean {
   return status === 'completed' || status === 'failed' || status === 'canceled';
+}
+
+function shopperError(err: unknown, fallback: string) {
+  const msg = err instanceof Error ? err.message : '';
+  if (/activeTab|cannot access|permission|extensions gallery/i.test(msg))
+    return '请回到商品页，再点一次浏览器工具栏的 BuyLens 图标，允许读取当前页。';
+  if (/failed to fetch|networkerror/i.test(msg)) return '连接已断开，请确认电脑上的 BuyLens 正在运行。';
+  return /[\u3400-\u9fff]/.test(msg) ? msg : fallback;
 }
 
 async function cropDataUrl(dataUrl: string, rect: CropRectResult, preferPng: boolean): Promise<string> {
@@ -147,7 +154,7 @@ export function App() {
   const [profiles, setProfiles] = useState<ProfileItem[]>([]);
   const [selectedProfile, setSelectedProfile] = useState('me');
   const [page, setPage] = useState<ScrapedPageData | null>(null);
-  const [pooledCandidates, setPooledCandidates] = useState<CandidateImage[]>([]);
+
   const [stagedCrops, setStagedCrops] = useState<StagedCrop[]>([]);
   const [includeDetailImages, setIncludeDetailImages] = useState(true);
   const [includeScreenshot, setIncludeScreenshot] = useState(true);
@@ -156,9 +163,12 @@ export function App() {
 
   const [currentRun, setCurrentRun] = useState<InlineRun | null>(null);
   const [viewMemberId, setViewMemberId] = useState<string>('me');
-  const [feedback, setFeedback] = useState<{ tone: 'info' | 'pass' | 'warn' | 'reject'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: 'info' | 'pass' | 'warn' | 'reject';
+    text: string;
+  } | null>(null);
 
-  const tabRunsRef = useRef<Map<string, string>>(new Map());
+  const pageGeneration = useRef(0);
   const sseRef = useRef<EventSource | null>(null);
 
   const closeStream = useCallback(() => {
@@ -207,119 +217,75 @@ export function App() {
     try {
       const h = await fetch(`${clean}/api/health`);
       if (!h.ok) throw new Error('offline');
-      setConnected(true);
-      if (tok) {
-        const pr = await fetch(`${clean}/api/profiles`, {
-          headers: { 'X-BuyLens-Token': tok },
-        });
-        if (pr.ok) {
-          const data = (await pr.json()) as { profiles: ProfileItem[] };
-          setProfiles(data.profiles ?? []);
-          const act = data.profiles.find((x) => x.profile.profile_meta.active) ?? data.profiles[0];
-          if (act) {
-            setSelectedProfile(act.profile.profile_meta.id);
-            setViewMemberId(act.profile.profile_meta.id);
-          }
-        }
-      }
-    } catch {
-      setConnected(false);
-    }
-  }, []);
-
-  const readActiveTabFresh = useCallback(async (mergePool: boolean): Promise<ScrapedPageData | null> => {
-    try {
-      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-      if (!tab?.id || !tab.url?.startsWith('http')) {
-        setPage(null);
-        return null;
-      }
-      const results = await browser.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: collectReadOnlyProductDOM,
+      if (!tok) throw Error('打开工作台「设置」，复制配对码后粘贴到这里。');
+      const pr = await fetch(clean + '/api/pair', {
+        method: 'POST',
+        headers: { 'X-BuyLens-Token': tok },
       });
-      const fresh = (results?.[0]?.result as ScrapedPageData) ?? null;
-      if (fresh) {
-        setPage((prev) => {
-          const sameUrl = prev && prev.url === fresh.url;
-          if (!sameUrl || !mergePool) {
-            setPooledCandidates(fresh.candidates);
-            if (!sameUrl) setStagedCrops([]);
-          } else {
-            setPooledCandidates((old) => {
-              const map = new Map<string, CandidateImage>();
-              for (const c of [...fresh.candidates, ...old]) {
-                if (!map.has(c.url)) map.set(c.url, c);
-              }
-              return Array.from(map.values()).slice(0, 14);
-            });
-          }
-          return fresh;
-        });
-      }
-      return fresh;
-    } catch {
-      setPage(null);
-      return null;
+      if (!pr.ok) throw Error('配对码不匹配，请从工作台重新复制。');
+      const data = (await pr.json()) as { profiles: ProfileItem[] };
+      setProfiles(data.profiles ?? []);
+      const member = data.profiles.find((p) => p.profile.profile_meta.active) ?? data.profiles[0];
+      if (member) setSelectedProfile(member.profile.profile_meta.id);
+      setConnected(true);
+      setShowAuth(false);
+      setFeedback(null);
+      return true;
+    } catch (err) {
+      setConnected(false);
+      setShowAuth(true);
+      setFeedback({
+        tone: 'warn',
+        text:
+          err instanceof Error && !['offline', 'Failed to fetch'].includes(err.message)
+            ? err.message
+            : '电脑上的 BuyLens 还没连上。请先启动服务，再点连接。',
+      });
+      return false;
     }
   }, []);
 
+  const readActiveTabFresh = async (tabId: number) => {
+    const result = await browser.scripting.executeScript({
+      target: { tabId },
+      func: collectReadOnlyProductDOM,
+    });
+    const fresh = result[0]?.result as ScrapedPageData | undefined;
+    if (!fresh) throw Error('请打开商品详情页，再点一次。');
+    setPage(fresh);
+    return fresh;
+  };
   useEffect(() => {
     void (async () => {
-      const res = await browser.storage.local.get(['buylens_server', 'buylens_token']);
-      const srv = (res.buylens_server as string) || DEFAULT_SERVER;
-      const tok = (res.buylens_token as string) || '';
-      setServerUrl(srv);
+      const stored = await browser.storage.local.get(['buylens_server', 'buylens_token']);
+      const srv = String(stored.buylens_server || DEFAULT_SERVER);
+      const tok = String(stored.buylens_token || '');
+      const safe = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(srv) ? srv : DEFAULT_SERVER;
+      setServerUrl(safe);
       setToken(tok);
-      if (!tok) setShowAuth(true);
-      await probeServer(srv, tok);
-      await readActiveTabFresh(false);
+      await probeServer(safe, tok);
     })();
-
-    const onActivated = () => {
-      void (async () => {
-        const fresh = await readActiveTabFresh(false);
-        if (fresh?.url) {
-          const existingRunId = tabRunsRef.current.get(fresh.url);
-          if (!existingRunId) {
-            closeStream();
-            setCurrentRun(null);
-          } else {
-            const st = await browser.storage.local.get(['buylens_server', 'buylens_token']);
-            const srv = ((st.buylens_server as string) || DEFAULT_SERVER).replace(/\/+$/, '');
-            const tok = (st.buylens_token as string) || '';
-            try {
-              const r = await fetch(`${srv}/api/audits/${encodeURIComponent(existingRunId)}`, {
-                headers: tok ? { 'X-BuyLens-Token': tok } : {},
-              });
-              if (r.ok) {
-                const d = (await r.json()) as { run: InlineRun };
-                setCurrentRun(d.run);
-                if (!isTerminal(d.run.status) && tok) subscribeRun(srv, tok, d.run.id);
-              }
-            } catch {
-              // ignore
-            }
-          }
-        }
-      })();
+    const clear = () => {
+      pageGeneration.current++;
+      closeStream();
+      setPage(null);
+      setCurrentRun(null);
+      setStagedCrops([]);
     };
-    browser.tabs.onActivated.addListener(onActivated);
+    const navigate = (_id: number, change: { url?: string }, tab: { active?: boolean }) => {
+      if (tab.active && change.url) clear();
+    };
+    browser.tabs.onActivated.addListener(clear);
+    browser.tabs.onUpdated.addListener(navigate);
     return () => {
-      browser.tabs.onActivated.removeListener(onActivated);
+      browser.tabs.onActivated.removeListener(clear);
+      browser.tabs.onUpdated.removeListener(navigate);
       closeStream();
     };
-  }, [probeServer, readActiveTabFresh, closeStream, subscribeRun]);
-
+  }, [closeStream, probeServer]);
   const saveConfig = async () => {
-    const clean = serverUrl.trim().replace(/\/+$/, '') || DEFAULT_SERVER;
-    const tok = token.trim();
-    await browser.storage.local.set({ buylens_server: clean, buylens_token: tok });
-    setServerUrl(clean);
-    setToken(tok);
-    setShowAuth(false);
-    await probeServer(clean, tok);
-    setFeedback({ tone: 'pass', text: '已保存本地连接配置' });
+    if (await probeServer(serverUrl, token.trim()))
+      await browser.storage.local.set({ buylens_server: serverUrl, buylens_token: token.trim() });
   };
 
   const handleRegionCrop = async (role: CaptureImageRole, label: string) => {
@@ -340,20 +306,23 @@ export function App() {
         setFeedback(null);
         return;
       }
+      const [active] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (active?.id !== tab.id || active.url !== tab.url) throw Error('商品页已切换，请重新框选。');
       const fullShot = await browser.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
       const preferPng = role === 'tag' || role === 'size_chart';
       const cropped = await cropDataUrl(fullShot, rect, preferPng);
       const item: StagedCrop = {
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        url: tab.url,
         name: `crop_${role}_${stagedCrops.length + 1}.${preferPng ? 'png' : 'jpg'}`,
         role,
         label,
         dataBase64: cropped,
       };
       setStagedCrops((prev) => [...prev, item]);
-      setFeedback({ tone: 'pass', text: `已截取「${label}」（已设最高切片优先级）` });
+      setFeedback({ tone: 'pass', text: `已截取「${label}」` });
     } catch (err) {
-      setFeedback({ tone: 'reject', text: err instanceof Error ? err.message : '框选截图失败' });
+      setFeedback({ tone: 'reject', text: shopperError(err, '框选失败，请重新框选商品页中的区域。') });
     } finally {
       setCropping(false);
     }
@@ -366,7 +335,7 @@ export function App() {
   const submitAudit = async (appendToExistingRun: boolean, screenshotOnly = false) => {
     if (!token.trim()) {
       setShowAuth(true);
-      setFeedback({ tone: 'warn', text: '请先粘贴本地安全令牌 (X-BuyLens-Token)' });
+      setFeedback({ tone: 'warn', text: '请先粘贴工作台设置里的配对码' });
       return;
     }
     setBusy(true);
@@ -376,18 +345,25 @@ export function App() {
       if (!tab?.id) throw new Error('未找到当前活动标签页');
 
       // 1. Fresh read at exact submit instant!
-      const fresh = await readActiveTabFresh(true);
+      const generation = pageGeneration.current;
+      if (!tab.url?.startsWith('http')) throw Error('请先打开商品页。');
+      const fresh = await readActiveTabFresh(tab.id);
+      if (appendToExistingRun && page?.url !== fresh.url) throw Error('商品已切换，请重新查看。');
       const images: Array<{ name: string; role: CaptureImageRole; data_base64: string }> = [];
 
       // 2. Highest priority first: user's manual region crops (wash label / size chart / promo)
       for (const c of stagedCrops) {
+        if (c.url !== fresh.url) throw Error('商品已切换，请移除旧截图再框选。');
         images.push({ name: c.name, role: c.role, data_base64: c.dataBase64 });
       }
 
       // 3. Visible tab screenshot (captures rendered SKU price & open promo popup)
-      if (!appendToExistingRun && (screenshotOnly || includeScreenshot)) {
+      if (!appendToExistingRun && !stagedCrops.length && (screenshotOnly || includeScreenshot)) {
         try {
-          const shot = await browser.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 90 });
+          const shot = await browser.tabs.captureVisibleTab(tab.windowId, {
+            format: 'jpeg',
+            quality: 90,
+          });
           if (shot) {
             images.push({ name: 'visible_tab.jpg', role: 'visible_tab', data_base64: shot });
           }
@@ -398,9 +374,9 @@ export function App() {
 
       // 4. Prioritized detail images fetched & AVIF/WebP transcoded locally via OffscreenCanvas
       let failedFetch = 0;
-      let transcodedCount = 0;
-      if (!appendToExistingRun && !screenshotOnly && includeDetailImages) {
-        const pool = fresh?.candidates?.length ? [...fresh.candidates, ...pooledCandidates] : pooledCandidates;
+
+      if (!appendToExistingRun && !stagedCrops.length && !screenshotOnly && includeDetailImages) {
+        const pool = fresh.candidates;
         const dedup = Array.from(new Map(pool.map((x) => [x.url, x])).values());
         if (dedup.length > 0) {
           const fetched = (await browser.runtime.sendMessage({
@@ -413,10 +389,12 @@ export function App() {
           };
           if (fetched?.images?.length) images.push(...fetched.images);
           failedFetch = fetched?.failedCount ?? 0;
-          transcodedCount = fetched?.transcodedCount ?? 0;
         }
       }
 
+      const [active] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (active?.id !== tab.id || active.url !== tab.url || generation !== pageGeneration.current)
+        throw Error('商品页已切换，请在当前商品页重新点击。');
       const base = serverUrl.replace(/\/+$/, '');
       if (appendToExistingRun && currentRun) {
         if (images.length === 0) {
@@ -437,6 +415,7 @@ export function App() {
         const data = (await resp.json()) as { run?: InlineRun; error?: string };
         if (!resp.ok || !data.run) throw new Error(data.error || `HTTP ${resp.status}`);
         setStagedCrops([]);
+        if (generation !== pageGeneration.current) return;
         setCurrentRun(data.run);
         subscribeRun(base, token.trim(), data.run.id);
         setFeedback({ tone: 'info', text: `已补传 ${images.length}\u00A0张局部图并重审当前商品…` });
@@ -471,27 +450,26 @@ export function App() {
       });
       const json = (await resp.json()) as { run?: InlineRun; error?: string };
       if (!resp.ok || !json.run) {
-        if (resp.status === 401) setShowAuth(true);
+        if (resp.status === 401) {
+          setShowAuth(true);
+          setConnected(false);
+        }
         throw new Error(json.error || `HTTP ${resp.status}`);
       }
 
-      if (payload.url) tabRunsRef.current.set(payload.url, json.run.id);
+      if (generation !== pageGeneration.current) return;
       setStagedCrops([]);
       setCurrentRun(json.run);
       setViewMemberId(selectedProfile);
       subscribeRun(base, token.trim(), json.run.id);
 
-      const extras: string[] = [`上传 ${images.length}\u00A0张`];
-      if (transcodedCount > 0) extras.push(`本地转码 ${transcodedCount}\u00A0张`);
-      if (failedFetch > 0) extras.push(`${failedFetch}\u00A0张受防盗链跳过，可用框选直截`);
-      setFeedback({
-        tone: failedFetch > 0 ? 'warn' : 'info',
-        text: `已原地启动审计（${extras.join(' · ')}）…`,
-      });
+      setFeedback(
+        failedFetch ? { tone: 'warn', text: '有些详情图未能读取，可以框选清晰的部分补上。' } : null,
+      );
     } catch (err) {
       setFeedback({
         tone: 'reject',
-        text: err instanceof Error ? err.message : '发送失败，请确认本地 BuyLens 服务已启动',
+        text: shopperError(err, '发送失败，请确认电脑上的 BuyLens 正在运行。'),
       });
     } finally {
       setBusy(false);
@@ -501,14 +479,17 @@ export function App() {
   const abortCurrent = async () => {
     if (!currentRun || !token.trim()) return;
     try {
-      const resp = await fetch(`${serverUrl.replace(/\/+$/, '')}/api/audits/${encodeURIComponent(currentRun.id)}/abort`, {
-        method: 'POST',
-        headers: { 'X-BuyLens-Token': token.trim() },
-      });
+      const resp = await fetch(
+        `${serverUrl.replace(/\/+$/, '')}/api/audits/${encodeURIComponent(currentRun.id)}/abort`,
+        {
+          method: 'POST',
+          headers: { 'X-BuyLens-Token': token.trim() },
+        },
+      );
       if (resp.ok) {
         const d = (await resp.json()) as { run: InlineRun };
         setCurrentRun(d.run);
-        setFeedback({ tone: 'warn', text: '已停止当前审计' });
+        setFeedback({ tone: 'warn', text: '已停止查看' });
       }
     } catch {
       // ignore
@@ -522,22 +503,26 @@ export function App() {
       return;
     }
     try {
-      const resp = await fetch(`${serverUrl.replace(/\/+$/, '')}/api/audits/${encodeURIComponent(currentRun.id)}/reaudit`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-BuyLens-Token': token.trim(),
+      const resp = await fetch(
+        `${serverUrl.replace(/\/+$/, '')}/api/audits/${encodeURIComponent(currentRun.id)}/reaudit`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-BuyLens-Token': token.trim(),
+          },
+          body: JSON.stringify({ profile_id: memberId, evaluate_all_profiles: all, reextract: false }),
         },
-        body: JSON.stringify({ profile_id: memberId, evaluate_all_profiles: all, reextract: false }),
-      });
-      if (resp.ok) {
+      );
+      if (!resp.ok) throw Error();
+      {
         const d = (await resp.json()) as { run: InlineRun };
         setCurrentRun(d.run);
         setViewMemberId(memberId);
-        setFeedback({ tone: 'pass', text: all ? '已为全部家人并行判定（0\u00A0Token）' : '已复用同一份证据追加判定（0\u00A0Token）' });
+        setFeedback({ tone: 'pass', text: all ? '已为家人重新核对' : '已按这位家人的习惯核对' });
       }
     } catch {
-      // ignore
+      setFeedback({ tone: 'warn', text: '切换家人失败，请检查连接后再试。' });
     }
   };
 
@@ -550,509 +535,223 @@ export function App() {
 
   const verdictStyle = activeReport
     ? {
-        PASS: { bg: 'var(--pass-bg)', border: 'var(--pass-border)', fg: 'var(--pass-fg)', label: 'PASS · 通过', Icon: CheckCircle2 },
-        WARN: { bg: 'var(--warn-bg)', border: 'var(--warn-border)', fg: 'var(--warn-fg)', label: 'WARN · 待核实', Icon: AlertTriangle },
-        REJECT: { bg: 'var(--reject-bg)', border: 'var(--reject-border)', fg: 'var(--reject-fg)', label: 'REJECT · 劝退', Icon: XOctagon },
+        PASS: {
+          bg: 'var(--pass-bg)',
+          border: 'var(--pass-border)',
+          fg: 'var(--pass-fg)',
+          label: '可以买',
+          Icon: CheckCircle2,
+        },
+        WARN: {
+          bg: 'var(--warn-bg)',
+          border: 'var(--warn-border)',
+          fg: 'var(--warn-fg)',
+          label: '先核实',
+          Icon: AlertTriangle,
+        },
+        REJECT: {
+          bg: 'var(--reject-bg)',
+          border: 'var(--reject-border)',
+          fg: 'var(--reject-fg)',
+          label: '不建议买',
+          Icon: XOctagon,
+        },
       }[activeReport.verdict]
     : null;
 
   return (
-    <div className="p-3.5 space-y-3 max-w-xl mx-auto">
-      {/* Sticky compact header */}
-      <header className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2" translate="no">
-          <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="var(--cta-bg)" />
-            <circle cx="14.5" cy="14.5" r="6.5" fill="none" stroke="var(--cta-fg)" strokeWidth="2.6" />
-            <path d="M19.5 19.5L25 25" stroke="var(--pass-solid)" strokeWidth="3" strokeLinecap="round" />
-          </svg>
-          <span className="font-semibold text-sm">BuyLens 侧边栏</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span
-            className="text-[11px] font-medium px-2 py-0.5 rounded border"
-            style={{
-              backgroundColor: connected ? 'var(--pass-bg)' : 'var(--reject-bg)',
-              borderColor: connected ? 'var(--pass-border)' : 'var(--reject-border)',
-              color: connected ? 'var(--pass-fg)' : 'var(--reject-fg)',
-            }}
-          >
-            {connected ? '已连本机' : '未连接'}
-          </span>
-          <button
-            type="button"
-            onClick={() => setShowAuth((v) => !v)}
-            aria-label="配置本地令牌"
-            className="btn-press p-1.5 rounded border cursor-pointer"
-            style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}
-          >
-            <KeyRound size={12} />
-          </button>
-          <a
-            href={workbenchUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="在工作台横向对比"
-            aria-label="打开工作台"
-            className="btn-press p-1.5 rounded border inline-flex"
-            style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)', color: 'var(--info-fg)' }}
-          >
-            <ExternalLink size={12} />
-          </a>
-        </div>
+    <main className="shop-panel">
+      <header>
+        <b>BuyLens</b>
+        <button aria-label="配对设置" onClick={() => setShowAuth((v) => !v)}>
+          <KeyRound size={15} />
+          {connected ? '已配对' : '待连接'}
+        </button>
       </header>
-
       {showAuth && (
-        <div
-          className="rounded-lg border p-3 space-y-2 text-xs"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-default)' }}
-        >
-          <div>
-            <label htmlFor="sp-server" className="block text-[11px] mb-0.5" style={{ color: 'var(--fg-secondary)' }}>
-              本地服务地址
-            </label>
+        <section>
+          <h2>连接这台电脑</h2>
+          <p>打开工作台的「设置」，复制配对码，然后贴到这里。</p>
+          <label>
+            配对码
             <input
-              id="sp-server"
-              type="text"
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              className="w-full px-2 py-1.5 rounded border text-xs font-mono"
-              style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}
-            />
-          </div>
-          <div>
-            <label htmlFor="sp-token" className="block text-[11px] mb-0.5" style={{ color: 'var(--fg-secondary)' }}>
-              本地安全令牌（工作台「模型与扩展」一键复制）
-            </label>
-            <input
-              id="sp-token"
               type="password"
               value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="bl_…"
-              className="w-full px-2 py-1.5 rounded border text-xs font-mono"
-              style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}
+              onChange={(e) => {
+                setToken(e.target.value);
+                setConnected(false);
+              }}
             />
-          </div>
-          <button
-            type="button"
-            onClick={saveConfig}
-            className="btn-press w-full py-1.5 rounded text-xs font-medium cursor-pointer"
-            style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-fg)' }}
-          >
-            保存并测试连接
-          </button>
-        </div>
-      )}
-
-      {/* INLINE 4-ANSWER VERDICT CARD (Zero tab switching!) */}
-      {currentRun && (
-        <section
-          aria-label="当前商品原地结论"
-          className="rounded-xl border p-3.5 space-y-2.5"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: verdictStyle?.border || 'var(--border-default)' }}
-        >
-          <div className="flex items-center justify-between gap-2">
-            {verdictStyle ? (
-              <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold"
-                style={{ backgroundColor: verdictStyle.bg, borderColor: verdictStyle.border, color: verdictStyle.fg }}
-              >
-                <verdictStyle.Icon size={13} />
-                {verdictStyle.label}
-              </span>
-            ) : (
-              <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium"
-                style={{ backgroundColor: 'var(--info-bg)', borderColor: 'var(--info-border)', color: 'var(--info-fg)' }}
-              >
-                {isRunning && <Loader2 size={12} className="animate-spin" />}
-                {currentRun.status === 'failed' ? '审计失败' : currentRun.status === 'canceled' ? '已停止' : '实时审计中…'}
-              </span>
-            )}
-
-            <div className="flex items-center gap-1.5">
-              {isRunning ? (
-                <button
-                  type="button"
-                  onClick={abortCurrent}
-                  className="btn-press px-2 py-1 rounded text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                  style={{ backgroundColor: 'var(--reject-solid)', color: '#fff' }}
-                >
-                  <StopCircle size={11} />
-                  停止
-                </button>
-              ) : (
-                <a
-                  href={workbenchUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[11px] font-medium inline-flex items-center gap-1 underline"
-                  style={{ color: 'var(--info-fg)' }}
-                >
-                  工作台对比
-                  <ExternalLink size={11} />
-                </a>
-              )}
-            </div>
-          </div>
-
-          {isRunning && (
-            <div className="text-xs tabular" style={{ color: 'var(--info-fg)' }}>
-              {currentRun.stages?.[currentRun.stages.length - 1]?.message || '正在处理切片与视觉抽取…'}
-            </div>
-          )}
-
-          {currentRun.error && (
-            <div className="text-xs rounded-md p-2 border" style={{ backgroundColor: 'var(--reject-bg)', borderColor: 'var(--reject-border)', color: 'var(--reject-fg)' }}>
-              <div className="font-medium break-words">{currentRun.error}</div>
-              {currentRun.error_hint && <div className="mt-0.5 text-[11px] opacity-90">{currentRun.error_hint}</div>}
-            </div>
-          )}
-
-          {activeReport && (
-            <div className="space-y-2">
-              {/* 1. Who + SKU */}
-              <div className="text-xs flex flex-wrap items-center gap-1.5" style={{ color: 'var(--fg-secondary)' }}>
-                <strong style={{ color: 'var(--fg-primary)' }}>给 {activeReport.profile_display_name}</strong>
-                {activeReport.color_or_sku && (
-                  <>
-                    <span>·</span>
-                    <span className="px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                      {activeReport.color_or_sku}
-                    </span>
-                  </>
-                )}
-              </div>
-
-              {/* 2. Key rationale / hard constraint */}
-              <p className="text-xs font-medium leading-relaxed m-0">{activeReport.verdict_reason}</p>
-
-              {/* 3. Quote stage + honest price */}
-              {activeReport.pricing && (
-                <div
-                  className="rounded-lg px-2.5 py-2 flex items-baseline justify-between gap-2 tabular"
-                  style={{ backgroundColor: 'var(--bg-subtle)' }}
-                >
-                  <span className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
-                    {activeReport.pricing.quote_stage_label}
-                    {activeReport.pricing.observed_mismatch ? ' · 以平台为准' : ''}
-                  </span>
-                  <div className="text-right">
-                    <span className="text-base font-semibold">{activeReport.pricing.direct_net_price_text}</span>
-                    {activeReport.pricing.bundle_applicable && activeReport.pricing.bundle_net_price_text && (
-                      <span className="ml-1.5 text-[11px] font-medium" style={{ color: 'var(--pass-fg)' }}>
-                        实篮 {activeReport.pricing.bundle_net_price_text}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Compact material + size + laundry line */}
-              <div className="text-[11px] space-y-1 tabular" style={{ color: 'var(--fg-secondary)' }}>
-                {activeReport.size_advice?.summary && (
-                  <div>
-                    尺码：<strong style={{ color: 'var(--fg-primary)' }}>{activeReport.size_advice.summary}</strong>
-                  </div>
-                )}
-                {activeReport.material_summary?.items && activeReport.material_summary.items.length > 0 && (
-                  <div>
-                    成分：
-                    {activeReport.material_summary.items
-                      .slice(0, 4)
-                      .map((m) => `${m.part === 'lining' ? '[里]' : m.part === 'filling' ? '[充]' : ''}${m.name}\u00A0${m.percent}%`)
-                      .join(' · ')}
-                  </div>
-                )}
-                {activeReport.laundry_alerts?.some((a) => a.severity === 'warn') && (
-                  <div className="inline-flex items-center gap-1" style={{ color: 'var(--warn-fg)' }}>
-                    <WashingMachine size={12} />
-                    {activeReport.laundry_alerts.find((a) => a.severity === 'warn')?.title}
-                  </div>
-                )}
-              </div>
-
-              {/* Multi-member zero-token parallel switcher (never overwrites!) */}
-              {profiles.length > 1 && (
-                <div className="pt-1.5 border-t flex flex-wrap items-center gap-1" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <Users size={11} style={{ color: 'var(--fg-muted)' }} />
-                  {profiles.map((p) => {
-                    const pid = p.profile.profile_meta.id;
-                    const cached = currentRun.member_reports?.[pid];
-                    const active = viewMemberId === pid;
-                    return (
-                      <button
-                        key={pid}
-                        type="button"
-                        onClick={() => evaluateMemberZeroToken(pid, false)}
-                        className="px-2 py-0.5 rounded border text-[11px] cursor-pointer"
-                        style={{
-                          backgroundColor: active ? 'var(--bg-hover)' : 'var(--bg-surface)',
-                          borderColor: active ? 'var(--fg-secondary)' : 'var(--border-subtle)',
-                        }}
-                      >
-                        {p.profile.profile_meta.display_name}
-                        {cached ? ` · ${cached.verdict}` : ''}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => evaluateMemberZeroToken(viewMemberId, true)}
-                    className="px-1.5 py-0.5 text-[10px] underline cursor-pointer"
-                    style={{ color: 'var(--info-fg)' }}
-                  >
-                    全员判定(0费)
-                  </button>
-                </div>
-              )}
-
-              {/* 4. Exact next screenshot guidance */}
-              {activeReport.next_screenshot_hints && activeReport.next_screenshot_hints.length > 0 && (
-                <div
-                  className="rounded-lg border px-2.5 py-2 text-[11px] space-y-1"
-                  style={{ backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn-fg)' }}
-                >
-                  <div className="font-semibold">下一张建议截取：</div>
-                  <ul className="m-0 pl-4 space-y-0.5">
-                    {activeReport.next_screenshot_hints.map((h, i) => (
-                      <li key={i}>{h}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
+          </label>
+          <button onClick={saveConfig}>连接工作台</button>{' '}
+          <a href={serverUrl} target="_blank" rel="noreferrer">
+            打开工作台
+          </a>
         </section>
       )}
-
-      {/* Current Tab Snapshot */}
-      <div
-        className="rounded-xl border p-3 space-y-2"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <div className="flex items-center gap-1.5">
-            <span className="px-1.5 py-0.5 rounded font-medium" style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--fg-secondary)' }}>
-              {PLAT_LABEL[page?.platform || 'generic']}
-            </span>
-            {page && (
-              <span className="px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--info-bg)', color: 'var(--info-fg)' }}>
-                {STAGE_LABEL[page.quoteStage]}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => readActiveTabFresh(true)}
-            title="你向下滚动展开详情图后，点此吸收新加载的图片"
-            className="inline-flex items-center gap-1 text-[11px] cursor-pointer"
-            style={{ color: 'var(--info-fg)' }}
-          >
-            <RefreshCw size={11} />
-            刷新/吸收已滚图
-          </button>
-        </div>
-
-        <div className="font-medium text-xs line-clamp-2 leading-snug">
-          {page?.title || '请切换到淘宝 / 天猫 / 京东商品页'}
-        </div>
-
-        {page && (
-          <div className="text-[11px] tabular space-y-0.5" style={{ color: 'var(--fg-muted)' }}>
-            <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-              {page.priceText && <span>可见价：{page.priceText}</span>}
-              <span>已收集候选图：{pooledCandidates.length}&nbsp;张</span>
-            </div>
-            {page.selectedSku ? (
-              <div style={{ color: 'var(--fg-secondary)' }}>当前 SKU：{page.selectedSku}</div>
-            ) : (
-              <div>提示：请先在左侧选定颜色/尺码再提交（提交瞬间自动重读防错位）。</div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Priority Region Crop Bar (avoids 403 / AVIF / iframe / model-photo bloat!) */}
-      <div
-        className="rounded-xl border p-3 space-y-2 text-xs"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-medium text-xs inline-flex items-center gap-1">
-            <Crop size={12} />
-            精准框选截图（优先占预算 · 避开防盗链与隐私）
-          </span>
-        </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          {(
-            [
-              ['tag', '洗标 / 成分'],
-              ['size_chart', '平铺尺码表'],
-              ['promo', '优惠 / 结算'],
-            ] as [CaptureImageRole, string][]
-          ).map(([role, label]) => (
-            <button
-              key={role}
-              type="button"
-              disabled={cropping || busy}
-              onClick={() => handleRegionCrop(role, label)}
-              className="btn-press py-1.5 px-1.5 rounded-md border text-[11px] font-medium cursor-pointer disabled:opacity-50"
-              style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-default)' }}
-            >
-              + {label}
-            </button>
-          ))}
-        </div>
-
-        {stagedCrops.length > 0 && (
-          <div className="grid grid-cols-3 gap-1.5 pt-1">
-            {stagedCrops.map((c) => (
-              <div
-                key={c.id}
-                className="relative rounded border overflow-hidden aspect-video"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}
+      <section className="panel-start">
+        <ScanLine size={27} />
+        <h1>这件值得买吗？</h1>
+        <p>{page?.title || '在商品页选好颜色和尺码，就可以开始看。'}</p>
+        {!!profiles.length && (
+          <div className="member-pills">
+            <span>给谁买</span>
+            {profiles.map(({ profile: p }) => (
+              <button
+                key={p.profile_meta.id}
+                aria-pressed={selectedProfile === p.profile_meta.id}
+                onClick={() => {
+                  setSelectedProfile(p.profile_meta.id);
+                  if (currentRun?.status === 'completed')
+                    void evaluateMemberZeroToken(p.profile_meta.id);
+                }}
               >
-                <img src={c.dataBase64} alt={c.label} className="w-full h-full object-cover" />
-                <span className="absolute bottom-0 inset-x-0 px-1 text-[9px] bg-black/65 text-white truncate">
-                  {c.label}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setStagedCrops((prev) => prev.filter((x) => x.id !== c.id))}
-                  aria-label={`移除 ${c.label}`}
-                  className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/70 text-white cursor-pointer"
-                >
-                  <Trash2 size={10} />
-                </button>
-              </div>
+                {p.profile_meta.display_name}
+              </button>
             ))}
           </div>
         )}
-      </div>
-
-      {/* Member selector & capture options */}
-      <div
-        className="rounded-xl border p-3 space-y-2 text-xs"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div>
-          <label htmlFor="sp-member" className="block text-[11px] mb-1" style={{ color: 'var(--fg-secondary)' }}>
-            目标穿衣成员（与付款账号权益解耦）
-          </label>
-          <select
-            id="sp-member"
-            value={selectedProfile}
-            onChange={(e) => setSelectedProfile(e.target.value)}
-            className="w-full px-2 py-1.5 rounded-md border text-xs"
-            style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}
-          >
-            {profiles.length > 0 ? (
-              profiles.map((p) => (
-                <option key={p.profile.profile_meta.id} value={p.profile.profile_meta.id}>
-                  {p.profile.profile_meta.display_name}（{p.profile.profile_meta.id}）
-                </option>
-              ))
-            ) : (
-              <option value="me">默认当前成员（连接后同步）</option>
-            )}
-          </select>
+        <button
+          className="panel-primary"
+          disabled={busy || isRunning || cropping}
+          onClick={() => (connected ? submitAudit(false) : setShowAuth(true))}
+        >
+          {busy ? '正在读取商品…' : isRunning ? '正在帮你看…' : '帮我看这件'}
+        </button>
+        {isRunning && <button onClick={abortCurrent}>停止查看</button>}
+      </section>
+      {feedback && (
+        <p role="status" className="panel-note">
+          {feedback.text}
+        </p>
+      )}
+      {currentRun?.status === 'failed' && (
+        <p role="alert">{currentRun.error_hint || currentRun.error || '读取失败，可以再试一次。'}</p>
+      )}
+      {currentRun?.status === 'completed' && activeReport && verdictStyle && (
+        <section className="panel-result">
+          <h2>
+            {currentRun.provider_used === 'mock' ? '离线示例 · ' : ''}
+            {activeReport.title}
+          </h2>
+          <h3>给{activeReport.profile_display_name}买，值得吗？</h3>
+          <b style={{ color: verdictStyle.fg }}>
+            <verdictStyle.Icon size={17} /> {verdictStyle.label}
+          </b>
+          <p>
+            {activeReport.red_flags?.[0]?.title ||
+              activeReport.next_screenshot_hints?.[0] ||
+              activeReport.warnings?.[0]?.title ||
+              '符合这位家人的购买条件。'}
+          </p>
+          <h3>到手多少钱？</h3>
+          <p>
+            {activeReport.pricing?.listed_price_cents ||
+            activeReport.pricing?.observed_platform_total_cents != null
+              ? activeReport.pricing.direct_net_price_text
+              : '待核价'}{' '}
+            · {activeReport.pricing?.quote_stage_label || '尚未看到结算页'}
+          </p>
+          <h3>用料怎么样？</h3>
+          <p>
+            {activeReport.material_summary?.items
+              ?.map((m) =>
+                [
+                  (
+                    {
+                      shell: '面料',
+                      lining: '里料',
+                      filling: '填充',
+                      trim: '辅料',
+                      upper: '鞋面',
+                    } as Record<string, string>
+                  )[m.part || ''],
+                  m.name,
+                  m.percent + '%',
+                ]
+                  .filter(Boolean)
+                  .join(' '),
+              )
+              .join('，') ||
+              activeReport.material_summary?.upper_material ||
+              '请补一张清楚的标签照。'}
+          </p>
+          <h3>穿哪码，怎么洗退？</h3>
+          <p>{activeReport.size_advice?.summary || '尺码待核实。'}</p>
+          {activeReport.laundry_alerts?.map((a) => (
+            <p key={a.title}>{a.title}</p>
+          ))}
+          <p>{activeReport.return_check?.summary || '退换条件待核实。'}</p>
+          <a href={workbenchUrl} target="_blank" rel="noreferrer">
+            <ExternalLink size={15} />
+            去工作台核价、对比
+          </a>
+        </section>
+      )}
+      <section>
+        <h2>
+          <Crop size={18} /> 框选商品细节
+        </h2>
+        <p>在页面上拖出一个框，框选后只附上选中的图片。</p>
+        <div className="member-pills">
+          {(
+            [
+              ['tag', '水洗标'],
+              ['size_chart', '尺码表'],
+              ['promo', '结算价'],
+            ] as [CaptureImageRole, string][]
+          ).map(([r, n]) => (
+            <button
+              disabled={busy || cropping || isRunning}
+              key={r}
+              onClick={() => handleRegionCrop(r, n)}
+            >
+              {n}
+            </button>
+          ))}
         </div>
-
-        <label className="flex items-center gap-2 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={includeDetailImages}
-            onChange={(e) => setIncludeDetailImages(e.target.checked)}
-          />
-          <span>附带已滚动出的详情图（自动本地转码 AVIF/WebP）</span>
-        </label>
-        <label className="flex items-center gap-2 cursor-pointer select-none">
+        {stagedCrops.map((c) => (
+          <div key={c.id} className="crop-preview">
+            <img width={64} height={46} src={c.dataBase64} alt={c.label} />
+            {c.label}
+            <button
+              aria-label={'移除' + c.label}
+              onClick={() => setStagedCrops((all) => all.filter((x) => x.id !== c.id))}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        ))}
+        {!!stagedCrops.length && currentRun && !isRunning && (
+          <button disabled={busy} onClick={() => submitAudit(true)}>
+            补到这件商品
+          </button>
+        )}
+      </section>
+      <details>
+        <summary>采集范围</summary>
+        <label>
           <input
             type="checkbox"
             checked={includeScreenshot}
             onChange={(e) => setIncludeScreenshot(e.target.checked)}
-          />
-          <span>附带提交瞬间可见屏截图（绑定同一 SKU 快照）</span>
+          />{' '}
+          附上当前可见页面
         </label>
-      </div>
-
-      {/* Submit Actions */}
-      <div className="space-y-1.5">
-        {currentRun && stagedCrops.length > 0 && !isRunning && (
-          <button
-            type="button"
-            disabled={busy || !connected}
-            onClick={() => submitAudit(true, false)}
-            className="btn-press w-full py-2 px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--pass-solid)', color: '#ffffff' }}
-          >
-            {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
-            补传 {stagedCrops.length}&nbsp;张框选图重审当前商品
-          </button>
+        <label>
+          <input
+            type="checkbox"
+            checked={includeDetailImages}
+            onChange={(e) => setIncludeDetailImages(e.target.checked)}
+          />{' '}
+          附上已加载的商品详情图
+        </label>
+        {page && (
+          <small>
+            {PLAT_LABEL[page.platform]} · {STAGE_LABEL[page.quoteStage]}
+          </small>
         )}
-        <button
-          type="button"
-          disabled={busy || !connected || isRunning}
-          onClick={() => submitAudit(false, false)}
-          className="btn-press w-full py-2 px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
-          style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-fg)' }}
-        >
-          {busy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-          {busy ? '正在重读 SKU 并上传…' : currentRun ? '新建快照重新审计' : '原地开始审计（不跳页）'}
-        </button>
-        <button
-          type="button"
-          disabled={busy || !connected || isRunning}
-          onClick={() => submitAudit(false, true)}
-          className="btn-press w-full py-1.5 px-3 rounded-lg border inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-default)' }}
-        >
-          <Camera size={12} />
-          仅发框选图 + 当前可见屏截图
-        </button>
-      </div>
-
-      {feedback && (
-        <div
-          role="status"
-          className="rounded-lg border px-2.5 py-2 text-[11px]"
-          style={{
-            backgroundColor:
-              feedback.tone === 'pass'
-                ? 'var(--pass-bg)'
-                : feedback.tone === 'warn'
-                  ? 'var(--warn-bg)'
-                  : feedback.tone === 'info'
-                    ? 'var(--info-bg)'
-                    : 'var(--reject-bg)',
-            borderColor:
-              feedback.tone === 'pass'
-                ? 'var(--pass-border)'
-                : feedback.tone === 'warn'
-                  ? 'var(--warn-border)'
-                  : feedback.tone === 'info'
-                    ? 'var(--info-border)'
-                    : 'var(--reject-border)',
-            color:
-              feedback.tone === 'pass'
-                ? 'var(--pass-fg)'
-                : feedback.tone === 'warn'
-                  ? 'var(--warn-fg)'
-                  : feedback.tone === 'info'
-                    ? 'var(--info-fg)'
-                    : 'var(--reject-fg)',
-          }}
-        >
-          {feedback.text}
-        </div>
-      )}
-
-      <p className="text-[11px] flex items-center justify-center gap-1" style={{ color: 'var(--fg-muted)' }}>
-        <ShieldCheck size={11} />
-        不额外触发站点操作 · 手机拼多多用 LocalSend 传截图至工作台
-      </p>
-    </div>
+      </details>
+    </main>
   );
 }

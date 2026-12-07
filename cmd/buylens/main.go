@@ -22,7 +22,6 @@ import (
 )
 
 func main() {
-	_ = config.LoadDotEnv(".env")
 
 	subcmd := "serve"
 	args := os.Args[1:]
@@ -47,6 +46,7 @@ func main() {
 }
 
 func runServe(args []string) {
+	_ = config.LoadDotEnv(".env")
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	defaultAddr := strings.TrimSpace(os.Getenv("BUYLENS_ADDR"))
 	if defaultAddr == "" {
@@ -58,8 +58,8 @@ func runServe(args []string) {
 	_ = fs.Parse(args)
 
 	host, _, err := net.SplitHostPort(*addr)
-	if err == nil && host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		log.Printf("[WARN] 监听地址 %s 非本机回环地址；因支持调用本地 CLI harness，强烈建议使用 127.0.0.1:7788", *addr)
+	if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "::1") {
+		log.Fatal("请选择本机回环地址，例如 127.0.0.1:7788")
 	}
 
 	cfgMgr, err := config.NewManager(*configDir)
@@ -118,6 +118,7 @@ func runServe(args []string) {
 }
 
 func runCheckModels(args []string) int {
+	_ = config.LoadDotEnv(".env")
 	fs := flag.NewFlagSet("check-models", flag.ExitOnError)
 	configDir := fs.String("config", "config", "Config directory")
 	dataDir := fs.String("data", "data", "Runtime data directory")
