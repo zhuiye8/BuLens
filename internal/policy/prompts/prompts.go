@@ -14,3 +14,12 @@ var BuyerNoteSystem string
 
 //go:embed profile_edit_system.txt
 var ProfileEditSystem string
+
+//go:embed discovery_plan_system.txt
+var DiscoveryPlanSystem string
+
+//go:embed checklist_system.txt
+var ChecklistSystem string
+
+//go:embed triage_system.txt
+var TriageSystem string

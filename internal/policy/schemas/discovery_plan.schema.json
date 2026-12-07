@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DiscoveryPlan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["intent_summary", "category", "must_have", "avoid_keywords", "checklist", "queries"],
+  "properties": {
+    "intent_summary": { "type": "string" },
+    "category": {
+      "type": "string",
+      "enum": ["pants", "tops_midlayer", "shoes", "outerwear", "food", "home", "pet", "electronics", "daily", "other"]
+    },
+    "subcategory": { "type": "string" },
+    "budget_min_yuan": { "type": ["number", "null"] },
+    "budget_max_yuan": { "type": ["number", "null"] },
+    "must_have": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "avoid_keywords": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "checklist": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item", "why"],
+        "properties": {
+          "item": { "type": "string" },
+          "why": { "type": "string" },
+          "target": { "type": "string" }
+        }
+      }
+    },
+    "queries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query", "angle", "platforms"],
+        "properties": {
+          "query": { "type": "string" },
+          "angle": { "type": "string" },
+          "platforms": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["taobao", "tmall", "jd", "pdd"] }
+          },
+          "filter_tip": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -4,6 +4,7 @@ import {
   Calculator,
   ClipboardList,
   Moon,
+  Search,
   SlidersHorizontal,
   Sun,
   UserRound,
@@ -27,11 +28,14 @@ const AccountsPanel = lazy(() =>
 const BasketView = lazy(() =>
   import('./components/BasketView').then((m) => ({ default: m.BasketView })),
 );
+const DiscoveryView = lazy(() =>
+  import('./components/DiscoveryView').then((m) => ({ default: m.DiscoveryView })),
+);
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
 
-type Tab = 'board' | 'basket' | 'profiles' | 'settings';
+type Tab = 'board' | 'discover' | 'basket' | 'profiles' | 'settings';
 type ProfileSubTab = 'members' | 'accounts';
 type Theme = 'light' | 'dark';
 
@@ -427,8 +431,9 @@ export function App() {
   const desktopNavItems = useMemo(
     () => [
       { value: 'board', label: '购物清单' },
+      { value: 'discover', label: '帮我找' },
       { value: 'basket', label: '凑单算价' },
-      { value: 'profiles', label: '档案与账号' },
+      { value: 'profiles', label: '档案账号' },
       { value: 'settings', label: '设置' },
     ],
     [],
@@ -437,6 +442,7 @@ export function App() {
   const mobileNavItems = useMemo(
     () => [
       { value: 'board', label: '清单', icon: <ClipboardList strokeWidth={1.8} aria-hidden="true" /> },
+      { value: 'discover', label: '找品', icon: <Search strokeWidth={1.8} aria-hidden="true" /> },
       { value: 'basket', label: '凑单', icon: <Calculator strokeWidth={1.8} aria-hidden="true" /> },
       { value: 'profiles', label: '档案', icon: <Users strokeWidth={1.8} aria-hidden="true" /> },
       {
@@ -502,8 +508,8 @@ export function App() {
             </span>
           </Glass>
 
-          {/* Center floating Liquid Glass TabBar (md+) */}
-          <nav aria-label="主导航" className="hidden md:flex pointer-events-auto">
+          {/* Center floating Liquid Glass TabBar (lg+) */}
+          <nav aria-label="主导航" className="hidden lg:flex pointer-events-auto">
             <TabBar
               className="bl-nav-tabbar"
               items={desktopNavItems}
@@ -564,7 +570,7 @@ export function App() {
       </header>
 
       {/* Main content container (scrolls smoothly under the floating glass header) */}
-      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-6 pb-24 md:pb-10">
+      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-6 pb-24 lg:pb-10">
         <Suspense fallback={<p role="status">正在打开…</p>}>
           {!loading && !bootError && (
             <CaptureBox
@@ -613,6 +619,18 @@ export function App() {
               onTogglePin={handleTogglePin}
               onAbort={handleAbort}
               onRetry={handleRetry}
+            />
+          ) : tab === 'discover' ? (
+            <DiscoveryView
+              profileId={activeProfileId}
+              profileName={activeProfileDoc?.profile.profile_meta.display_name || '家里通用'}
+              accounts={accounts}
+              offline={models?.slots.text_audit === 'mock'}
+              onPromoted={(run) => {
+                upsertRun(run);
+                selectRun(run.id);
+              }}
+              onToast={pushToast}
             />
           ) : tab === 'basket' ? (
             <BasketView
@@ -669,10 +687,10 @@ export function App() {
         </Suspense>
       </main>
 
-      {/* Mobile Floating iOS 26 Liquid Glass Bottom TabBar (< md) */}
+      {/* Mobile & Tablet Portrait Floating iOS 26 Liquid Glass Bottom TabBar (< lg) */}
       <nav
         aria-label="移动端主导航"
-        className="md:hidden fixed inset-x-0 bl-mobile-dock z-30 flex justify-center px-3 pointer-events-none"
+        className="lg:hidden fixed inset-x-0 bl-mobile-dock z-30 flex justify-center px-3 pointer-events-none"
       >
         <div className="pointer-events-auto">
           <TabBar

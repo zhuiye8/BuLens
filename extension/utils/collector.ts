@@ -451,3 +451,214 @@ export function startRegionCropOverlay(label: string): Promise<CropRectResult | 
     });
   });
 }
+
+export interface ScannedSearchCandidate {
+  platform: 'taobao' | 'tmall' | 'jd' | 'pdd' | 'generic';
+  source: 'page_scan';
+  title: string;
+  url: string;
+  image_url?: string;
+  shop_name?: string;
+  price_text?: string;
+  sales_text?: string;
+  tags?: string[];
+  channel_entry?: string;
+}
+
+export interface SearchPageScanResult {
+  platform: 'taobao' | 'tmall' | 'jd' | 'pdd' | 'generic';
+  isSearchPage: boolean;
+  pageUrl: string;
+  pageTitle: string;
+  candidates: ScannedSearchCandidate[];
+}
+
+/**
+ * Self-contained strictly read-only single-page search result collector.
+ * Executed ONLY on explicit user click; never clicks, auto-paginates, scrolls, or mutates DOM.
+ */
+export function collectReadOnlySearchResults(): SearchPageScanResult {
+  const host = window.location.hostname.toLowerCase();
+  const path = window.location.pathname.toLowerCase();
+  const href = window.location.href;
+
+  let platform: SearchPageScanResult['platform'] = 'generic';
+  if (host.includes('tmall.')) platform = 'tmall';
+  else if (host.includes('taobao.')) platform = 'taobao';
+  else if (host.includes('jd.com') || host.includes('jd.hk')) platform = 'jd';
+  else if (host.includes('yangkeduo.') || host.includes('pinduoduo.')) platform = 'pdd';
+
+  const isSearchPage =
+    host.startsWith('s.taobao.') ||
+    host.startsWith('search.jd.') ||
+    host.startsWith('list.tmall.') ||
+    host.startsWith('list.jd.') ||
+    path.includes('search') ||
+    href.includes('search_key=') ||
+    href.includes('keyword=');
+
+  const maskPhone = (s: string) => s.replace(/(^|[^\d])(1[3-9]\d)\d{4}(\d{4})(?!\d)/g, '$1$2****$3');
+  const clean = (s?: string | null) => maskPhone((s || '').replace(/\s+/g, ' ').trim());
+  const absUrl = (raw?: string | null) => {
+    const t = (raw || '').trim();
+    if (!t || t.startsWith('javascript:')) return '';
+    if (t.startsWith('//')) return 'https:' + t;
+    if (t.startsWith('http://') || t.startsWith('https://')) return t;
+    try {
+      return new URL(t, window.location.origin).href;
+    } catch {
+      return '';
+    }
+  };
+  const pickText = (root: ParentNode, selectors: string[]) => {
+    for (const sel of selectors) {
+      if (!sel) continue;
+      const el = root.querySelector(sel);
+      const t = clean(el?.textContent);
+      if (t) return t;
+    }
+    return '';
+  };
+
+  let channelEntry = '搜索结果页';
+  const bodyHead = (document.body?.innerText || '').slice(0, 4000);
+  if (bodyHead.includes('百亿补贴')) channelEntry = '百亿补贴';
+
+  const results: ScannedSearchCandidate[] = [];
+  const seenUrl = new Set<string>();
+  const pushCard = (c: ScannedSearchCandidate) => {
+    const title = clean(c.title).slice(0, 140);
+    if (!title || title.length < 4) return;
+    const url = absUrl(c.url);
+    const key = url || title.toLowerCase();
+    if (seenUrl.has(key)) return;
+    seenUrl.add(key);
+    results.push({ ...c, title, url });
+  };
+
+  if (platform === 'jd') {
+    const cards = document.querySelectorAll('#J_goodsList .gl-item, [class*="goods-item"], [data-sku]');
+    for (const card of Array.from(cards)) {
+      if (results.length >= 40) break;
+      const anchor = card.querySelector('.p-name a, a[href*="item.jd.com"]');
+      const hrefAttr = anchor instanceof HTMLAnchorElement ? anchor.getAttribute('href') : '';
+      const sku = card.getAttribute('data-sku');
+      const url = hrefAttr || (sku ? `https://item.jd.com/${sku}.html` : '');
+      const title =
+        pickText(card, ['.p-name em', '.p-name a', '[class*="title"]']) ||
+        (anchor?.getAttribute('title') || '');
+      const priceText = pickText(card, ['.p-price strong i', '.p-price strong', '[class*="price"]']);
+      const shopName = pickText(card, ['.p-shop a', '.p-shop', '[class*="shop"]']);
+      const salesText = pickText(card, ['.p-commit strong', '.p-commit a', '[class*="comment"]']);
+      const imgEl = card.querySelector('.p-img img, img');
+      const imageUrl =
+        imgEl instanceof HTMLImageElement
+          ? absUrl(imgEl.getAttribute('data-lazy-img') || imgEl.currentSrc || imgEl.src)
+          : '';
+      const tags: string[] = [];
+      for (const icon of Array.from(card.querySelectorAll('.p-icons i, [class*="tag"]')).slice(0, 5)) {
+        const t = clean(icon.textContent);
+        if (t && t.length <= 16 && !tags.includes(t)) tags.push(t);
+      }
+      pushCard({
+        platform: 'jd',
+        source: 'page_scan',
+        title,
+        url,
+        image_url: imageUrl || undefined,
+        shop_name: shopName || undefined,
+        price_text: priceText || undefined,
+        sales_text: salesText || undefined,
+        tags: tags.length ? tags : undefined,
+        channel_entry: channelEntry,
+      });
+    }
+  } else if (platform === 'taobao' || platform === 'tmall') {
+    const cards = document.querySelectorAll(
+      '[class*="doubleCardWrapper"], [class*="Card--doubleCard"], [class*="contentInner"], .product, .item',
+    );
+    for (const card of Array.from(cards)) {
+      if (results.length >= 40) break;
+      const anchor =
+        card instanceof HTMLAnchorElement
+          ? card
+          : card.querySelector('a[href*="item.taobao.com"], a[href*="detail.tmall.com"], a[href*="click.simba"], a[href]');
+      const url = anchor instanceof HTMLAnchorElement ? anchor.getAttribute('href') || '' : '';
+      if (!url) continue;
+      const title = pickText(card, [
+        '[class*="Title--title"] span',
+        '[class*="Title--title"]',
+        '[class*="title--"]',
+        '.productTitle a',
+        'h2',
+      ]);
+      const priceInt = pickText(card, ['[class*="priceInt"]']);
+      const priceFloat = pickText(card, ['[class*="priceFloat"]']);
+      const priceText = priceInt
+        ? `¥${priceInt}${priceFloat}`
+        : pickText(card, ['[class*="Price--price"]', '.productPrice em', '[class*="price"]']);
+      const shopName = pickText(card, ['[class*="shopNameText"]', '[class*="ShopInfo--"]', '.productShop-name']);
+      const salesText = pickText(card, ['[class*="realSales"]', '[class*="deal"]', '.productStatus em']);
+      const imgEl = card.querySelector('img');
+      const imageUrl = imgEl instanceof HTMLImageElement ? absUrl(imgEl.currentSrc || imgEl.src) : '';
+      const isTmall = url.includes('tmall.com') || platform === 'tmall';
+      pushCard({
+        platform: isTmall ? 'tmall' : 'taobao',
+        source: 'page_scan',
+        title,
+        url,
+        image_url: imageUrl || undefined,
+        shop_name: shopName || undefined,
+        price_text: priceText || undefined,
+        sales_text: salesText || undefined,
+        channel_entry: channelEntry,
+      });
+    }
+  }
+
+  // Generic / PDD fallback: scan visible product links containing a price token.
+  if (results.length < 3) {
+    const anchors = document.querySelectorAll('a[href]');
+    for (const a of Array.from(anchors)) {
+      if (results.length >= 36) break;
+      if (!(a instanceof HTMLAnchorElement)) continue;
+      const rawHref = a.getAttribute('href') || '';
+      if (
+        !rawHref ||
+        rawHref.startsWith('#') ||
+        (platform === 'generic' && !/item|goods|product|detail|sku/i.test(rawHref))
+      ) {
+        continue;
+      }
+      const box = a.closest('article, li, [class*="card"], [class*="item"], [class*="goods"]') || a;
+      const txt = clean(box.textContent);
+      if (txt.length < 8 || txt.length > 420) continue;
+      const pm = txt.match(/[¥￥]\s*\d+(?:\.\d{1,2})?/);
+      if (!pm) continue;
+      const title = clean(
+        a.getAttribute('title') ||
+          pickText(box, ['h2', 'h3', '[class*="title"]', '[class*="name"]']) ||
+          txt.replace(pm[0], '').slice(0, 80),
+      );
+      const imgEl = box.querySelector('img');
+      const imageUrl = imgEl instanceof HTMLImageElement ? absUrl(imgEl.currentSrc || imgEl.src) : '';
+      pushCard({
+        platform,
+        source: 'page_scan',
+        title,
+        url: rawHref,
+        image_url: imageUrl || undefined,
+        price_text: pm[0],
+        channel_entry: channelEntry,
+      });
+    }
+  }
+
+  return {
+    platform,
+    isSearchPage,
+    pageUrl: href,
+    pageTitle: clean(document.title),
+    candidates: results,
+  };
+}

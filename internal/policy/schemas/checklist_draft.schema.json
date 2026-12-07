@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChecklistDraft",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["category", "subcategory", "domain_checks", "screenshot_hints"],
+  "properties": {
+    "category": {
+      "type": "string",
+      "enum": ["pants", "tops_midlayer", "shoes", "outerwear", "food", "home", "pet", "electronics", "daily", "other"]
+    },
+    "subcategory": { "type": "string" },
+    "domain_checks": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item", "status", "detail"],
+        "properties": {
+          "item": { "type": "string" },
+          "status": { "type": "string", "enum": ["missing", "info", "risk"] },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "screenshot_hints": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

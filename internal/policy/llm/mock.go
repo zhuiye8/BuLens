@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"buylens/internal/mechanism/engine"
+	"buylens/internal/policy/discovery"
 )
 
 // MockProvider delivers deterministic zero-cost structured JSON responses for CI,
@@ -32,6 +33,15 @@ func (m *MockProvider) GenerateJSON(ctx context.Context, req GenerateRequest) (G
 	case <-ctx.Done():
 		return GenerateResponse{}, ctx.Err()
 	case <-time.After(120 * time.Millisecond):
+	}
+
+	switch req.SchemaName {
+	case "discovery_plan":
+		return GenerateResponse{RawText: mockDiscoveryPlan(req.UserText), Model: "mock-deterministic-v1", DurationMS: 60}, nil
+	case "checklist_draft":
+		return GenerateResponse{RawText: mockChecklistDraft(req.UserText), Model: "mock-deterministic-v1", DurationMS: 60}, nil
+	case "triage_batch":
+		return GenerateResponse{RawText: mockTriageBatch(req.UserText), Model: "mock-deterministic-v1", DurationMS: 60}, nil
 	}
 
 	switch req.Slot {
@@ -389,4 +399,100 @@ func ptrIf(cond bool, v int) *int {
 		return nil
 	}
 	return &v
+}
+
+func mockDiscoveryPlan(userText string) string {
+	need := extractField(userText, "购物需求：")
+	if need == "" {
+		need = "家用好物"
+	}
+	maxPtr := (*float64)(nil)
+	if bm := extractField(userText, "预算上限："); bm != "" {
+		if m := regexp.MustCompile(`\d+(?:\.\d+)?`).FindString(bm); m != "" {
+			if v, err := strconv.ParseFloat(m, 64); err == nil && v > 0 {
+				maxPtr = &v
+			}
+		}
+	}
+	if maxPtr == nil {
+		if m := regexp.MustCompile(`(\d{2,5})\s*(?:元|块|以内|以下|内)`).FindStringSubmatch(need); len(m) >= 2 {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v > 0 {
+				maxPtr = &v
+			}
+		}
+	}
+	cleanQuery := regexp.MustCompile(`(?:帮我找|想要|预算|以内|以下|左右|\d+\s*元|\d+\s*块|，|。)`).ReplaceAllString(need, " ")
+	cleanQuery = strings.Join(strings.Fields(cleanQuery), " ")
+	if cleanQuery == "" {
+		cleanQuery = need
+	}
+	plan := discovery.Plan{
+		IntentSummary: fmt.Sprintf("离线示例方案：%s", need),
+		Category:      "other",
+		Subcategory:   "通用候选",
+		BudgetMaxYuan: maxPtr,
+		MustHave:      []string{"参数实表清晰", "7天无理由"},
+		AvoidKeywords: []string{"配件", "试用装", "迷你", "补差价"},
+		Checklist: []discovery.PlanChecklistItem{
+			{Item: "所选 SKU 实际发货清单", Why: "防止详情页满配图与低价引流 SKU 不符", Target: "核对规格选项文字"},
+			{Item: "核心尺寸 / 规格参数表", Why: "剔除标题夸大词，只认官方参数实表", Target: "截图高清参数行"},
+			{Item: "结算页实付价与退换运费", Why: "核对多账号差价与运费险额度", Target: "截取结算预览页"},
+		},
+		Queries: []discovery.PlannedQuery{
+			{Query: cleanQuery, Angle: "主力稳妥款", Platforms: []string{"taobao", "jd", "pdd"}, FilterTip: "优先勾选销量与官方/自营店"},
+			{Query: cleanQuery + " 升级 加厚", Angle: "材质/做工升级", Platforms: []string{"taobao", "jd", "pdd"}, FilterTip: "对比详情页实测参数与重量"},
+		},
+	}
+	b, _ := json.Marshal(plan)
+	return string(b)
+}
+
+func mockChecklistDraft(userText string) string {
+	title := extractField(userText, "商品标题：")
+	if title == "" {
+		title = "该商品"
+	}
+	out := map[string]any{
+		"category":    "other",
+		"subcategory": "待核实商品",
+		"domain_checks": []map[string]string{
+			{"item": "核对「" + title + "」所选 SKU 清单", "status": "missing", "detail": "确认标价对应整件商品还是单拍配件/起售价。"},
+			{"item": "关键尺寸、重量与主体材质", "status": "missing", "detail": "从详情页参数表截取实测数值，避免仅看营销文案。"},
+			{"item": "售后退换与运费险承保额", "status": "info", "detail": "大件或拆封易影响二次销售的商品需提前确认退货运费。"},
+		},
+		"screenshot_hints": []string{
+			"截取选中目标规格后的「结算待付预览页」金额行。",
+			"截取详情页中的「官方规格参数表」与「服务保障栏」。",
+		},
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
+func mockTriageBatch(userText string) string {
+	idRe := regexp.MustCompile(`"id"\s*:\s*"([^"]+)"`)
+	matches := idRe.FindAllStringSubmatch(userText, 12)
+	items := make([]discovery.TriageAdjustment, 0, len(matches))
+	for i, m := range matches {
+		verdict := "maybe"
+		adj := 0
+		reason := "离线示例：可点开核对详情参数与结算价"
+		if i < 3 {
+			verdict = "pick"
+			adj = 8 - i*2
+			reason = "离线示例：匹配度较高，建议优先精审"
+		}
+		items = append(items, discovery.TriageAdjustment{
+			ID:          m[1],
+			Verdict:     verdict,
+			ScoreAdjust: adj,
+			Reason:      reason,
+		})
+	}
+	out := discovery.TriageBatchResult{
+		Summary: fmt.Sprintf("已完成 %d 条候选的离线示例排序，建议点开前几项补图精审。", len(items)),
+		Items:   items,
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
 }

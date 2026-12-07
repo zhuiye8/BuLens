@@ -7,17 +7,20 @@ import {
   Crop,
   ExternalLink,
   KeyRound,
+  Search,
   Wallet,
   X,
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import {
   collectReadOnlyProductDOM,
+  collectReadOnlySearchResults,
   startRegionCropOverlay,
   type CaptureImageRole,
   type CropRectResult,
   type QuoteStage,
   type ScrapedPageData,
+  type SearchPageScanResult,
 } from '../../utils/collector';
 
 interface ProfileItem {
@@ -36,6 +39,25 @@ interface RecentRunRef {
   provider_used?: string;
   input: { title: string };
   report?: { title: string };
+}
+
+interface DiscoverySessionRef {
+  id: string;
+  prompt: string;
+  triage_summary?: string;
+  ranked?: Array<{
+    status: string;
+    score: number;
+    reasons: string[];
+    candidate: {
+      id: string;
+      title: string;
+      url?: string;
+      price_text?: string;
+      net_estimate_text?: string;
+      shop_name?: string;
+    };
+  }>;
 }
 
 interface StagedCrop {
@@ -174,6 +196,11 @@ export function App() {
   const [profiles, setProfiles] = useState<ProfileItem[]>([]);
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [recentRuns, setRecentRuns] = useState<RecentRunRef[]>([]);
+  const [sessions, setSessions] = useState<DiscoverySessionRef[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState('');
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanResult, setScanResult] = useState<DiscoverySessionRef | null>(null);
+  const [scanUseAI, setScanUseAI] = useState(true);
   const [selectedAccountId, setSelectedAccountId] = useState('public');
   const [quoteTargetRunId, setQuoteTargetRunId] = useState('');
   const [quoteYuan, setQuoteYuan] = useState('');
@@ -254,9 +281,10 @@ export function App() {
       const member = data.profiles.find((p) => p.profile.profile_meta.active) ?? data.profiles[0];
       if (member) setSelectedProfile(member.profile.profile_meta.id);
       try {
-        const [accResp, audResp] = await Promise.all([
+        const [accResp, audResp, dscResp] = await Promise.all([
           fetch(clean + '/api/accounts', { headers: { 'X-BuyLens-Token': tok } }),
           fetch(clean + '/api/audits', { headers: { 'X-BuyLens-Token': tok } }),
+          fetch(clean + '/api/discovery/sessions', { headers: { 'X-BuyLens-Token': tok } }),
         ]);
         if (accResp.ok) {
           const ad = (await accResp.json()) as { accounts?: AccountItem[] };
@@ -271,6 +299,12 @@ export function App() {
             .slice(0, 6);
           setRecentRuns(real);
           if (real[0]) setQuoteTargetRunId((prev) => prev || real[0]!.id);
+        }
+        if (dscResp.ok) {
+          const dd = (await dscResp.json()) as { sessions?: DiscoverySessionRef[] };
+          const sl = (dd.sessions ?? []).slice(0, 5);
+          setSessions(sl);
+          if (sl[0]) setSelectedSessionId((prev) => prev || sl[0]!.id);
         }
       } catch {
         // Non-fatal optional sync
@@ -571,6 +605,67 @@ export function App() {
       }
     } catch {
       setFeedback({ tone: 'warn', text: '切换家人失败，请检查连接后再试。' });
+    }
+  };
+
+  const scanSearchPage = async () => {
+    if (!connected || !token.trim()) {
+      setShowAuth(true);
+      return;
+    }
+    if (!selectedSessionId) {
+      setFeedback({ tone: 'warn', text: '请先在工作台「帮我找」新建一个找品需求，再来扫搜索页。' });
+      return;
+    }
+    setScanBusy(true);
+    try {
+      const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+      const tabId = tabs[0]?.id;
+      if (tabId == null) throw new Error('未找到当前标签页');
+      const res = await browser.scripting.executeScript({
+        target: { tabId },
+        func: collectReadOnlySearchResults,
+      });
+      const scanned = res[0]?.result as SearchPageScanResult | undefined;
+      if (!scanned || scanned.candidates.length === 0) {
+        setFeedback({ tone: 'warn', text: '当前页未识别到商品卡片，请确认已打开淘宝/天猫/京东/拼多多搜索结果页并等待加载。' });
+        return;
+      }
+      const acc = accounts.find((a) => a.account.id === selectedAccountId)?.account;
+      const resp = await fetch(
+        `${serverUrl.replace(/\/+$/, '')}/api/discovery/sessions/${encodeURIComponent(selectedSessionId)}/ingest`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-BuyLens-Token': token.trim(),
+          },
+          body: JSON.stringify({
+            account_id: selectedAccountId,
+            account_label: acc?.label || '当前账号',
+            default_platform: scanned.platform,
+            candidates: scanned.candidates,
+            use_ai_rerank: scanUseAI,
+          }),
+        },
+      );
+      if (!resp.ok) {
+        const d = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(d.error || '发送候选失败');
+      }
+      const data = (await resp.json()) as {
+        session: DiscoverySessionRef;
+        added_count: number;
+      };
+      setScanResult(data.session);
+      setFeedback({
+        tone: 'pass',
+        text: `已扫描 ${scanned.candidates.length} 条（新增 ${data.added_count} 条），已按预算与排雷词挑出优先候选。`,
+      });
+    } catch (err) {
+      setFeedback({ tone: 'warn', text: shopperError(err, '扫描搜索页失败，请重试。') });
+    } finally {
+      setScanBusy(false);
     }
   };
 
@@ -875,6 +970,70 @@ export function App() {
           </button>
         )}
       </section>
+      {connected && (
+        <details>
+          <summary>
+            <Search size={14} style={{ display: 'inline', verticalAlign: '-2px' }} /> 扫搜索页挑 Top 5（只读单页）
+          </summary>
+          <p>打开淘宝/天猫/京东/拼多多搜索结果页后点一下，只读当前这一页，自动踢掉超预算与配件引流款。</p>
+          {sessions.length > 0 ? (
+            <>
+              <div className="member-pills">
+                <span>找品任务</span>
+                {sessions.slice(0, 3).map((s) => (
+                  <button
+                    key={s.id}
+                    aria-pressed={selectedSessionId === s.id}
+                    onClick={() => setSelectedSessionId(s.id)}
+                  >
+                    {s.prompt.slice(0, 12)}
+                  </button>
+                ))}
+              </div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={scanUseAI}
+                  onChange={(e) => setScanUseAI(e.target.checked)}
+                />{' '}
+                同时用轻量 AI 写推荐与避坑理由
+              </label>
+              <button disabled={scanBusy || busy} onClick={() => void scanSearchPage()}>
+                {scanBusy ? '正在扫描粗筛…' : '扫这一页候选'}
+              </button>
+            </>
+          ) : (
+            <p>
+              还没有找品任务。{' '}
+              <a href={serverUrl} target="_blank" rel="noreferrer">
+                去工作台「帮我找」新建 →
+              </a>
+            </p>
+          )}
+          {scanResult && (
+            <div style={{ marginTop: 8 }}>
+              <small>{scanResult.triage_summary}</small>
+              {(scanResult.ranked ?? [])
+                .filter((r) => r.status === 'shortlist')
+                .slice(0, 5)
+                .map((r) => (
+                  <p key={r.candidate.id} style={{ marginTop: 6 }}>
+                    <b>{r.candidate.net_estimate_text || r.candidate.price_text || '待看价'}</b> ·{' '}
+                    {r.candidate.url ? (
+                      <a href={r.candidate.url} target="_blank" rel="noreferrer">
+                        {r.candidate.title.slice(0, 32)}
+                      </a>
+                    ) : (
+                      r.candidate.title.slice(0, 32)
+                    )}
+                    <br />
+                    <small>{r.reasons?.[0]}</small>
+                  </p>
+                ))}
+            </div>
+          )}
+        </details>
+      )}
       {connected && (currentRun || recentRuns.length > 0) && (
         <details open={page?.quoteStage === 'checkout_preview' || page?.quoteStage === 'cart_subtotal'}>
           <summary>

@@ -44,8 +44,8 @@ func TestShareLinkFastPath_BirdcageJD(t *testing.T) {
 	if ext.Platform != "jd" || ext.Category != "pet" || ext.Subcategory != "鹦鹉鸟笼" {
 		t.Fatalf("unexpected classification: plat=%s cat=%s sub=%s", ext.Platform, ext.Category, ext.Subcategory)
 	}
-	if len(ext.DomainChecks) < 4 {
-		t.Fatalf("expected birdcage starter domain checks, got %d", len(ext.DomainChecks))
+	if len(ext.DomainChecks) < 3 {
+		t.Fatalf("expected broad pet starter domain checks, got %d", len(ext.DomainChecks))
 	}
 
 	rep := Evaluate(ext, rules, hh)

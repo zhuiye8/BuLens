@@ -3,6 +3,7 @@ import {
   ExternalLink,
   ImagePlus,
   Plus,
+  Sparkles,
   Trash2,
   Wallet,
   X,
@@ -229,13 +230,27 @@ export function AuditDetailDrawer({
               <Zap size={16} /> 纯链接秒级分流 · 已跳过大模型（0 消耗）
             </div>
             <p className="text-sm">{rep.buyer_note}</p>
-            {link && /^https?:\/\//i.test(link) && (
-              <div className="actions">
+            <div className="actions">
+              {link && /^https?:\/\//i.test(link) && (
                 <a className="primary" href={link} target="_blank" rel="noreferrer">
                   <ExternalLink size={15} /> 打开原链接（再用侧栏一键抓）
                 </a>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void action(async () => {
+                    const r = await api.generateAuditChecklist(run.id);
+                    onToast('pass', '已由 AI 生成该商品专属避坑清单');
+                    return r;
+                  })
+                }
+              >
+                <Sparkles size={15} /> 让 AI 生成专属避坑清单
+              </button>
+            </div>
           </div>
         )}
 
@@ -346,6 +361,25 @@ export function AuditDetailDrawer({
                       </ul>
                     ) : (
                       '补传详情参数图后，会自动列出该品类的关键避坑项。'
+                    )}
+                    {!working && !fastLink && (
+                      <div className="actions" style={{ marginTop: 8, marginBottom: 0 }}>
+                        <button
+                          type="button"
+                          className="text-action"
+                          style={{ minHeight: 28, fontSize: 13 }}
+                          disabled={busy}
+                          onClick={() =>
+                            void action(async () => {
+                              const r = await api.generateAuditChecklist(run.id);
+                              onToast('pass', '已更新 AI 专属避坑清单');
+                              return r;
+                            })
+                          }
+                        >
+                          <Sparkles size={14} /> 按商品名实时生成专属检查项（轻量文本调用）
+                        </button>
+                      </div>
                     )}
                   </dd>
                   <dt>售后与退货</dt>

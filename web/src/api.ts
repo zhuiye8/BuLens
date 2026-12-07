@@ -8,6 +8,8 @@ import type {
   BasketOptimizeResult,
   BootstrapData,
   BuyerAccount,
+  DiscoverySession,
+  DiscoverySourceStatus,
   ModelSlots,
   ModelsPublicView,
   PingResult,
@@ -353,6 +355,65 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  generateAuditChecklist(id: string): Promise<{ run: AuditRun }> {
+    return request(`/api/audits/${encodeURIComponent(id)}/checklist`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  listDiscoverySources(): Promise<{ sources: DiscoverySourceStatus[] }> {
+    return request('/api/discovery/sources');
+  },
+
+  listDiscoverySessions(): Promise<{ sessions: DiscoverySession[] }> {
+    return request('/api/discovery/sessions');
+  },
+
+  planDiscovery(payload: {
+    prompt: string;
+    profile_id?: string;
+    budget_max_yuan?: string;
+    platforms?: string[];
+    provider_override?: string;
+  }): Promise<{ session: DiscoverySession }> {
+    return request('/api/discovery/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  ingestDiscovery(
+    id: string,
+    payload: {
+      account_id?: string;
+      default_platform?: string;
+      raw_text?: string;
+      use_ai_rerank?: boolean;
+      provider_override?: string;
+    },
+  ): Promise<{ session: DiscoverySession; added_count: number; ai_reranked: boolean }> {
+    return request(`/api/discovery/sessions/${encodeURIComponent(id)}/ingest`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  promoteDiscoveryCandidate(
+    id: string,
+    candidateId: string,
+    profileId?: string,
+  ): Promise<{ run: AuditRun; session: DiscoverySession; existing?: boolean }> {
+    return request(`/api/discovery/sessions/${encodeURIComponent(id)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({ candidate_id: candidateId, profile_id: profileId || '' }),
+    });
+  },
+
+  deleteDiscoverySession(id: string): Promise<{ deleted: string }> {
+    return request(`/api/discovery/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 };
 

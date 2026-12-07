@@ -76,6 +76,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)
 	s.mux.HandleFunc("POST /api/basket/optimize", s.handleOptimizeBasket)
 
+	// M2 Product Discovery ("帮我找") + M3 pluggable affiliate/MCP source registry
+	s.mux.HandleFunc("GET /api/discovery/sources", s.handleDiscoverySources)
+	s.mux.HandleFunc("GET /api/discovery/sessions", s.handleListDiscoverySessions)
+	s.mux.HandleFunc("POST /api/discovery/plan", s.handlePlanDiscovery)
+	s.mux.HandleFunc("GET /api/discovery/sessions/{id}", s.handleGetDiscoverySession)
+	s.mux.HandleFunc("DELETE /api/discovery/sessions/{id}", s.handleDeleteDiscoverySession)
+	s.mux.HandleFunc("POST /api/discovery/sessions/{id}/ingest", s.handleIngestDiscovery)
+	s.mux.HandleFunc("POST /api/discovery/sessions/{id}/promote", s.handlePromoteCandidate)
+
 	// Global rules
 	s.mux.HandleFunc("GET /api/rules", s.handleGetRules)
 	s.mux.HandleFunc("PUT /api/rules", s.handleSaveRules)
@@ -100,6 +109,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/audits/{id}/correction", s.handleCorrection)
 	s.mux.HandleFunc("POST /api/audits/{id}/quotes", s.handleAddAuditQuote)
 	s.mux.HandleFunc("DELETE /api/audits/{id}/quotes/{quoteId}", s.handleDeleteAuditQuote)
+	s.mux.HandleFunc("POST /api/audits/{id}/checklist", s.handleGenerateAuditChecklist)
 
 	// Traces
 	s.mux.HandleFunc("GET /api/traces", s.handleListTraces)

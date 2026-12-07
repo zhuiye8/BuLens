@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TriageBatch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "items"],
+  "properties": {
+    "summary": { "type": "string" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "verdict", "score_adjust", "reason"],
+        "properties": {
+          "id": { "type": "string" },
+          "verdict": { "type": "string", "enum": ["pick", "maybe", "skip"] },
+          "score_adjust": { "type": "integer", "minimum": -30, "maximum": 30 },
+          "reason": { "type": "string" },
+          "risk_note": { "type": "string" }
+        }
+      }
+    }
+  }
+}

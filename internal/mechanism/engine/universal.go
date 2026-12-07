@@ -609,23 +609,13 @@ func inferCategoryFromTitle(title, hint string) (category, subcategory string) {
 	}
 }
 
-func starterDomainChecks(cat, subcat, title string) []DomainCheck {
-	low := strings.ToLower(title)
-	if subcat == "鹦鹉鸟笼" || containsAny(low, []string{"鸟笼", "鹦鹉笼"}) {
-		return []DomainCheck{
-			{Item: "笼体净尺寸 vs 含架虚标", Status: "missing", Detail: "玄凤/虎皮日常活动建议重点核对笼内可用长宽高（区分是否含屋顶/外挂架/底轮）。"},
-			{Item: "铁丝栅距（防卡头与越狱）", Status: "missing", Detail: "虎皮/玄凤常见安全栅距约 1.0–1.5 cm，过宽易卡头或钻出。"},
-			{Item: "主体材质、丝径与防啃咬涂层", Status: "missing", Detail: "核对是低碳钢烤漆、镀锌还是 304 不锈钢，鹦鹉爱啃咬需留意涂层脱落风险。"},
-			{Item: "防溅板与抽屉底网间距", Status: "missing", Detail: "核对底网能否抽出清洗、与托盘间距是否防踩粪，以及亚克力防溅板是否易拆洗。"},
-			{Item: "标配配件是否另购", Status: "missing", Detail: "确认当前 SKU 报价是否含站棍、食盒、防溅围挡与底轮，避免“裸笼起售价”套路。"},
-		}
-	}
+func starterDomainChecks(cat, _, _ string) []DomainCheck {
 	switch cat {
 	case "pet":
 		return []DomainCheck{
-			{Item: "适用体型 / 品种规格", Status: "missing", Detail: "核对实测尺寸或喂养建议是否匹配家里宠物。"},
-			{Item: "材质安全 / 配方前三位", Status: "missing", Detail: "用品看无毒易清洗材质；粮/零食看配料表前三位与执行标准。"},
-			{Item: "当前 SKU 是否含完整配件", Status: "missing", Detail: "避免被详情页满配图误导，核对所选规格实际发货清单。"},
+			{Item: "适用体型 / 品种与安全尺寸", Status: "missing", Detail: "通用起步提示：核对净尺寸、安全间距或喂养建议是否匹配家里宠物。"},
+			{Item: "材质安全 / 配方前三位", Status: "missing", Detail: "通用起步提示：用品看无毒易清洗与防啃咬；粮/零食看配料表前三位与执行标准。"},
+			{Item: "当前 SKU 实际发货清单", Status: "missing", Detail: "通用起步提示：避免被详情页满配图误导，核对所选规格是否含全部配件。"},
 		}
 	case "electronics":
 		return []DomainCheck{

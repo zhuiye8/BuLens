@@ -643,3 +643,102 @@ export interface BootstrapData {
   active_profile: ProfileMeta;
   slots: ModelSlots;
 }
+
+export interface DiscoverySourceStatus {
+  id: string;
+  name: string;
+  platforms: string[];
+  kind: 'browser_scan' | 'affiliate_api' | 'mcp' | string;
+  configured: boolean;
+  status_hint: string;
+  env_vars?: string[];
+  risk_warning?: string;
+}
+
+export interface DiscoveryChecklistItem {
+  item: string;
+  why: string;
+  target?: string;
+}
+
+export interface DiscoverySearchLink {
+  platform: string;
+  label: string;
+  url: string;
+  copy_only?: boolean;
+  hint?: string;
+}
+
+export interface DiscoveryQuery {
+  query: string;
+  angle: string;
+  platforms: string[];
+  filter_tip?: string;
+  links?: DiscoverySearchLink[];
+}
+
+export interface DiscoveryPlan {
+  intent_summary: string;
+  category: string;
+  category_label?: string;
+  subcategory?: string;
+  budget_min_yuan?: number | null;
+  budget_max_yuan?: number | null;
+  must_have: string[];
+  avoid_keywords: string[];
+  checklist: DiscoveryChecklistItem[];
+  queries: DiscoveryQuery[];
+}
+
+export interface DiscoveryCandidate {
+  id: string;
+  source: string;
+  platform: string;
+  title: string;
+  url?: string;
+  image_url?: string;
+  shop_name?: string;
+  price_text?: string;
+  price_cents: number;
+  coupon_cents?: number;
+  coupon_text?: string;
+  net_estimate_cents?: number;
+  net_estimate_text?: string;
+  rebate_estimate_cents?: number;
+  rebate_estimate_text?: string;
+  self_purchase_risk?: boolean;
+  sales_text?: string;
+  tags?: string[];
+  channel_entry?: string;
+  account_id?: string;
+  account_label?: string;
+}
+
+export interface DiscoveryRankedCandidate {
+  candidate: DiscoveryCandidate;
+  status: 'shortlist' | 'maybe' | 'filtered' | string;
+  score: number;
+  reasons: string[];
+  risk_note?: string;
+  matched_must?: string[];
+  matched_avoid?: string[];
+  ai_reranked?: boolean;
+  linked_run_id?: string;
+}
+
+export interface DiscoverySession {
+  id: string;
+  prompt: string;
+  profile_id: string;
+  profile_name: string;
+  platforms: string[];
+  plan: DiscoveryPlan;
+  provider_used?: string;
+  model_used?: string;
+  trace_ids?: string[];
+  triage_summary?: string;
+  candidates: DiscoveryCandidate[];
+  ranked: DiscoveryRankedCandidate[];
+  created_at: string;
+  updated_at: string;
+}
