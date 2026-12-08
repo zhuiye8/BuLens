@@ -14,6 +14,7 @@ import type {
   AccountDocument,
   AuditRun,
   DiscoverySession,
+  DiscoverySourceRunReport,
   DiscoverySourceStatus,
 } from '../types';
 import { categoryLabelOf, isHouseholdProfile } from '../shop';
@@ -55,8 +56,12 @@ export function DiscoveryView({
   const [sources, setSources] = useState<DiscoverySourceStatus[]>([]);
   const [activeId, setActiveId] = useState('');
   const [busyPlan, setBusyPlan] = useState(false);
+  const [busyAutoSearch, setBusyAutoSearch] = useState(false);
   const [busyIngest, setBusyIngest] = useState(false);
   const [busyPromoteId, setBusyPromoteId] = useState('');
+  const [testingSrcId, setTestingSrcId] = useState('');
+  const [srcReports, setSrcReports] = useState<Record<string, DiscoverySourceRunReport>>({});
+  const [lastSearchReports, setLastSearchReports] = useState<DiscoverySourceRunReport[]>([]);
   const [error, setError] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [pasteAccId, setPasteAccId] = useState(() => accounts[0]?.account.id || 'public');
@@ -147,6 +152,48 @@ export function DiscoveryView({
     }
   }
 
+  async function handleAutoSearch(queryIndex?: number) {
+    if (!active) return;
+    setBusyAutoSearch(true);
+    setError('');
+    try {
+      const res = await api.autoSearchDiscovery(active.id, {
+        query_index: queryIndex,
+        platforms: active.platforms,
+        use_ai_rerank: useAIRerank,
+      });
+      setSessions((prev) => prev.map((s) => (s.id === res.session.id ? res.session : s)));
+      setLastSearchReports(res.reports ?? []);
+      setRankFilter('shortlist');
+      onToast(
+        'pass',
+        `联盟 API 自动拉回完成（新增 ${res.added_count} 件）`,
+        '已按预算与排雷词排序，点开优先候选即可补图精审。',
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '自动查券搜品失败，请检查数据源配置');
+    } finally {
+      setBusyAutoSearch(false);
+    }
+  }
+
+  async function handleTestSource(srcId: string) {
+    setTestingSrcId(srcId);
+    try {
+      const rep = await api.testDiscoverySource(srcId);
+      setSrcReports((prev) => ({ ...prev, [srcId]: rep }));
+      if (rep.ok) {
+        onToast('pass', `${rep.source_name || srcId} 连通正常`, `耗时 ${rep.latency_ms} ms，试探返回 ${rep.count} 条`);
+      } else {
+        onToast('warn', `${rep.source_name || srcId} 未就绪`, rep.error);
+      }
+    } catch (err) {
+      onToast('reject', err instanceof ApiError ? err.message : '探测数据源失败');
+    } finally {
+      setTestingSrcId('');
+    }
+  }
+
   async function handleManualIngest() {
     if (!active) return;
     if (!pasteText.trim()) {
@@ -224,6 +271,7 @@ export function DiscoveryView({
   const visibleRanked =
     rankFilter === 'all' ? ranked : ranked.filter((r) => r.status === rankFilter);
 
+  const remoteReadyCount = sources.filter((s) => s.kind !== 'browser_scan' && s.configured).length;
   const scopeText = isHouseholdProfile(profileId) ? '家里通用（全品类）' : `结合 ${profileName}`;
 
   return (
@@ -353,7 +401,37 @@ export function DiscoveryView({
             </button>
           </div>
 
-          <h3>1. 去套路搜索词（点开后用侧栏「扫这一页挑 Top 5」）</h3>
+          <div className="section-head" style={{ marginTop: 18 }}>
+            <h3 style={{ margin: 0 }}>1. 去套路搜索词 & 一键自动拉券搜品</h3>
+            <button
+              type="button"
+              className="primary"
+              disabled={busyAutoSearch || remoteReadyCount === 0}
+              title={
+                remoteReadyCount === 0
+                  ? '请先在 .env 配置京东联盟 / 多多进宝 / 淘宝联盟 / MCP 凭证后重启服务'
+                  : '并发调用已配置的官方联盟 API 拉回真实商品、隐藏券与返利预估'
+              }
+              onClick={() => void handleAutoSearch()}
+            >
+              <Sparkles size={15} />
+              {busyAutoSearch
+                ? '正在调联盟接口搜品…'
+                : remoteReadyCount > 0
+                  ? `一键全网自动查券搜品（${remoteReadyCount} 源已通）`
+                  : '一键自动搜品（需先在 .env 配联盟 Key）'}
+            </button>
+          </div>
+          {lastSearchReports.length > 0 && (
+            <ul className="chips" style={{ marginTop: 8 }}>
+              {lastSearchReports.map((rep, i) => (
+                <li key={i}>
+                  <b>{rep.source_name || rep.source_id}</b>：
+                  {rep.ok ? `返回 ${rep.count} 条 (${rep.latency_ms}ms)` : `失败 · ${rep.error}`}
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="query-grid">
             {active.plan.queries.map((q, idx) => (
               <article key={idx} className="voucher-card">
@@ -585,24 +663,55 @@ export function DiscoveryView({
         </div>
       )}
 
-      <details className="section">
+      <details className="section" open={remoteReadyCount === 0}>
         <summary>
           <Plug size={15} style={{ display: 'inline', verticalAlign: '-2px' }} /> 选品数据源与联盟 API 接口状态（{sources.filter((s) => s.configured).length}/{sources.length} 已就绪）
         </summary>
+        <p className="text-xs opacity-75 my-2">
+          所有联盟密钥严格保存在本地 <code>.env</code>（重启服务生效，绝不上传前端或日志）；没填 Key 时仍可用浏览器侧栏「扫页」或手动粘贴粗筛。
+        </p>
         <div className="voucher-list" style={{ marginTop: 10 }}>
-          {sources.map((src) => (
-            <div key={src.id} className="quote-row">
-              <div>
-                <b>{src.name}</b>{' '}
-                <span className={src.configured ? 'dc-verified' : 'dc-info'}>
-                  <span className="dc-badge">{src.configured ? '已就绪' : '预留 M3'}</span>
-                </span>
-                <small className="block">{src.status_hint}</small>
-                {src.risk_warning && <small className="notice">{src.risk_warning}</small>}
+          {sources.map((src) => {
+            const testRep = srcReports[src.id];
+            return (
+              <div key={src.id} className="quote-row">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <b>{src.name}</b>{' '}
+                  <span className={src.configured ? 'dc-verified' : 'dc-missing'}>
+                    <span className="dc-badge">{src.configured ? '已就绪' : '待填 .env'}</span>
+                  </span>
+                  <small className="block">{src.status_hint}</small>
+                  {!!src.env_vars?.length && (
+                    <small className="block">
+                      环境变量：<code>{src.env_vars.join(' / ')}</code>
+                    </small>
+                  )}
+                  {src.risk_warning && <small className="notice">{src.risk_warning}</small>}
+                  {testRep && (
+                    <small className="block" style={{ color: testRep.ok ? 'var(--pass-fg)' : 'var(--warn-fg)' }}>
+                      {testRep.ok
+                        ? `探测成功：返回 ${testRep.count} 条（${testRep.latency_ms} ms）`
+                        : `探测结果：${testRep.error}`}
+                    </small>
+                  )}
+                </div>
+                <div className="inline-flex items-center gap-2 shrink-0">
+                  <small>{src.platforms.map((p) => platformLabel(p)).join(' / ')}</small>
+                  {src.kind !== 'browser_scan' && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      style={{ minHeight: 34, padding: '4px 10px', fontSize: 13 }}
+                      disabled={testingSrcId === src.id}
+                      onClick={() => void handleTestSource(src.id)}
+                    >
+                      {testingSrcId === src.id ? '测试中…' : '测试连接'}
+                    </button>
+                  )}
+                </div>
               </div>
-              <small>{src.platforms.map((p) => platformLabel(p)).join(' / ')}</small>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </details>
 

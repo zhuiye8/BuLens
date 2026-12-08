@@ -4,13 +4,21 @@ import {
   ImagePlus,
   Plus,
   Sparkles,
+  Tag,
   Trash2,
   Wallet,
   X,
   Zap,
 } from 'lucide-react';
 import { api, isTerminalStatus, sliceImageURL } from '../api';
-import type { AccountDocument, AuditRun, ProfileDocument, TraceRecord } from '../types';
+import type {
+  AccountDocument,
+  AuditCouponLookupResult,
+  AuditRun,
+  DiscoveryCandidate,
+  ProfileDocument,
+  TraceRecord,
+} from '../types';
 import {
   bundle,
   categoryLabelOf,
@@ -83,6 +91,8 @@ export function AuditDetailDrawer({
   const [qCoupon, setQCoupon] = useState('');
   const [qRebate, setQRebate] = useState('');
   const [qNote, setQNote] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [couponLookup, setCouponLookup] = useState<AuditCouponLookupResult | null>(null);
 
   const working = !isTerminalStatus(run.status);
   const rep = run.status === 'completed' ? run.report : undefined;
@@ -127,6 +137,53 @@ export function AuditDetailDrawer({
         }),
       true,
     );
+  }
+
+  async function handleLookupCoupons() {
+    setLookupBusy(true);
+    setFeedback('');
+    try {
+      const res = await api.lookupAuditCoupons(run.id);
+      setCouponLookup(res);
+      if (!res.configured) {
+        onToast('info', '尚未配置联盟 API', res.hint);
+      } else if (res.matches.length === 0) {
+        onToast('info', '推广池未命中该商品', '很多小众店铺不投联盟推广，建议直接核对结算页实付价。');
+      } else {
+        onToast('pass', `查到 ${res.matches.length} 条公开券与返利参考`);
+      }
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : '查公开隐藏券失败');
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+
+  async function applyCouponMatch(c: DiscoveryCandidate) {
+    const net = c.net_estimate_cents || c.price_cents;
+    if (!net) return;
+    setBusy(true);
+    try {
+      const res = await api.addAuditQuote(run.id, {
+        account_id: 'public',
+        account_label: c.channel_entry || '联盟公开查券',
+        platform: c.platform,
+        channel_entry: '联盟隐藏券',
+        quote_stage: 'detail_display',
+        observed_total_yuan: (net / 100).toFixed(2),
+        public_coupon_yuan: c.coupon_cents ? (c.coupon_cents / 100).toFixed(2) : '',
+        rebate_estimate_yuan: c.rebate_estimate_cents
+          ? (c.rebate_estimate_cents / 100).toFixed(2)
+          : '',
+        note: `${c.shop_name || ''} · 公开参考（非个人实付）`.replace(/^ · /, ''),
+      });
+      onRunUpdated(res.run);
+      onToast('pass', '已写入公开券后参考价');
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : '写入比价失败');
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function saveQuote() {
@@ -429,14 +486,66 @@ export function AuditDetailDrawer({
               <h3 className="inline-flex items-center gap-1.5">
                 <Wallet size={17} /> 各账号实付比价（{quotes.length}）
               </h3>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setShowQuoteForm((v) => !v)}
-              >
-                <Plus size={15} /> {showQuoteForm ? '收起' : '记一条账号价'}
-              </button>
+              <div className="actions" style={{ margin: 0, gap: 6 }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={lookupBusy || busy}
+                  onClick={() => void handleLookupCoupons()}
+                >
+                  <Tag size={14} /> {lookupBusy ? '查券中…' : '查公开隐藏券与返利'}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setShowQuoteForm((v) => !v)}
+                >
+                  <Plus size={15} /> {showQuoteForm ? '收起' : '记一条账号价'}
+                </button>
+              </div>
             </div>
+            {couponLookup && (
+              <div className="worksheet" style={{ marginTop: 6, marginBottom: 10 }}>
+                {!couponLookup.configured ? (
+                  <p className="text-sm">{couponLookup.hint}</p>
+                ) : couponLookup.matches.length === 0 ? (
+                  <p className="text-sm">
+                    当前配置的联盟推广池未命中该商品（非推广小众店属正常现象）。
+                  </p>
+                ) : (
+                  <div className="quote-list">
+                    {couponLookup.note && <small className="block">{couponLookup.note}</small>}
+                    {couponLookup.matches.slice(0, 4).map((m, i) => (
+                      <div key={m.id || i} className="quote-row">
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <b className="block truncate">{m.title}</b>
+                          <small>
+                            {platformLabel(m.platform)}
+                            {m.shop_name ? ` · ${m.shop_name}` : ''}
+                            {m.coupon_text ? ` · 公开隐藏券 -${m.coupon_text}` : ''}
+                            {m.rebate_estimate_text
+                              ? ` · 返利另计 ${m.rebate_estimate_text}${m.self_purchase_risk ? '（拼多多慎自买）' : ''}`
+                              : ''}
+                          </small>
+                        </div>
+                        <div className="inline-flex items-center gap-2 shrink-0">
+                          <strong>{m.net_estimate_text || m.price_text}</strong>
+                          <button
+                            type="button"
+                            className="secondary"
+                            style={{ minHeight: 32, padding: '4px 9px', fontSize: 12 }}
+                            disabled={busy}
+                            onClick={() => void applyCouponMatch(m)}
+                          >
+                            写入比价
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {quotes.length === 0 && !showQuoteForm && (
               <p className="text-sm opacity-75">
                 同一件商品，家里不同账号（88VIP / PLUS / 拼多多白号）或不同入口价格可能差很多。各自截图/看结算页后记在这里，去「凑单算价」会自动选最便宜的号。

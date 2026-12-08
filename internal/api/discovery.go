@@ -23,7 +23,213 @@ const discoveryBucket = "discovery"
 
 func (s *Server) handleDiscoverySources(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sources": discovery.DefaultRegistryStatuses(),
+		"sources": s.discovery.Statuses(),
+	})
+}
+
+func (s *Server) handleTestDiscoverySource(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	rep := s.discovery.TestSource(ctx, id)
+	rep.Error = store.RedactSecrets(rep.Error)
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleAutoSearchDiscovery(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		QueryIndex       *int     `json:"query_index"`
+		Platforms        []string `json:"platforms"`
+		SourceIDs        []string `json:"source_ids"`
+		UseAIRerank      bool     `json:"use_ai_rerank"`
+		ProviderOverride string   `json:"provider_override"`
+		LimitPerQuery    int      `json:"limit_per_query"`
+	}
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "BAD_JSON", "请求体 JSON 格式错误", "")
+			return
+		}
+	}
+
+	s.editMu.Lock()
+	var sess discovery.Session
+	if err := s.store.GetJSONItem(discoveryBucket, r.PathValue("id"), &sess); err != nil {
+		s.editMu.Unlock()
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "找品记录不存在", "")
+		return
+	}
+	s.editMu.Unlock()
+
+	if s.discovery.ConfiguredRemoteCount() == 0 {
+		writeError(w, http.StatusPreconditionFailed, "NO_AFFILIATE_SOURCE",
+			"尚未在 .env 配置任何电商联盟 API 或 MCP 数据源（多多进宝 / 京东联盟 / 淘宝联盟 / MCP）",
+			"可在下方查看 .env 环境变量配置指南；也可先直接用浏览器侧栏「扫这一页挑 Top 5」。")
+		return
+	}
+
+	queries := sess.Plan.Queries
+	if len(queries) == 0 {
+		queries = []discovery.PlannedQuery{{Query: sess.Prompt, Platforms: sess.Platforms}}
+	}
+	if body.QueryIndex != nil && *body.QueryIndex >= 0 && *body.QueryIndex < len(queries) {
+		queries = []discovery.PlannedQuery{queries[*body.QueryIndex]}
+	} else if len(queries) > 2 {
+		queries = queries[:2]
+	}
+
+	limit := body.LimitPerQuery
+	if limit <= 0 || limit > 30 {
+		limit = 15
+	}
+	var minCents, maxCents int64
+	if sess.Plan.BudgetMinYuan != nil && *sess.Plan.BudgetMinYuan > 0 {
+		minCents = engine.YuanToCents(*sess.Plan.BudgetMinYuan)
+	}
+	if sess.Plan.BudgetMaxYuan != nil && *sess.Plan.BudgetMaxYuan > 0 {
+		maxCents = engine.YuanToCents(*sess.Plan.BudgetMaxYuan)
+	}
+
+	plats := body.Platforms
+	if len(plats) == 0 {
+		plats = sess.Platforms
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+
+	var (
+		allIncoming []discovery.CandidateItem
+		allReports  []discovery.SourceRunReport
+	)
+	for _, q := range queries {
+		if strings.TrimSpace(q.Query) == "" {
+			continue
+		}
+		items, reps := s.discovery.SearchAll(ctx, discovery.SearchRequest{
+			Query:          q.Query,
+			BudgetMinCents: minCents,
+			BudgetMaxCents: maxCents,
+			Limit:          limit,
+		}, plats, body.SourceIDs)
+		for i := range reps {
+			reps[i].Error = store.RedactSecrets(reps[i].Error)
+		}
+		allIncoming = append(allIncoming, items...)
+		allReports = append(allReports, reps...)
+	}
+
+	merged, added := discovery.MergeCandidates(sess.Candidates, allIncoming)
+	if len(merged) > 150 {
+		merged = merged[:150]
+	}
+	profDoc, err := s.cfg.GetProfile(sess.ProfileID)
+	if err != nil {
+		profDoc = s.cfg.ActiveProfile()
+	}
+	preRanked := discovery.RankDeterministic(sess.Plan, profDoc.Profile, merged, sess.Ranked, nil)
+
+	var aiBatch *discovery.TriageBatchResult
+	if body.UseAIRerank && len(allIncoming) > 0 {
+		var toRerank []discovery.CandidateItem
+		for _, rc := range preRanked {
+			if rc.Status != "filtered" {
+				toRerank = append(toRerank, rc.Candidate)
+				if len(toRerank) >= 16 {
+					break
+				}
+			}
+		}
+		if len(toRerank) > 0 {
+			rctx, rcancel := context.WithTimeout(r.Context(), 45*time.Second)
+			if res, terr := s.router.TriageCandidates(rctx, sess.Plan, toRerank, body.ProviderOverride); terr == nil {
+				aiBatch = &res
+			}
+			rcancel()
+		}
+	}
+
+	finalRanked := discovery.RankDeterministic(sess.Plan, profDoc.Profile, merged, sess.Ranked, aiBatch)
+	okSources := 0
+	for _, rep := range allReports {
+		if rep.OK {
+			okSources++
+		}
+	}
+	summary := fmt.Sprintf("联盟 API 自动拉回 %d 件（新增 %d 件，成功 %d/%d 次接口查询）；已按预算与排雷词排好序（返利单列展示，最终请核对详情参数与结算页）。",
+		len(allIncoming), added, okSources, len(allReports))
+	if aiBatch != nil && strings.TrimSpace(aiBatch.Summary) != "" {
+		summary = strings.TrimSpace(aiBatch.Summary)
+	}
+
+	s.editMu.Lock()
+	sess.Candidates = merged
+	sess.Ranked = finalRanked
+	sess.TriageSummary = summary
+	sess.UpdatedAt = time.Now()
+	if aiBatch != nil && aiBatch.TraceID != "" {
+		sess.TraceIDs = append(sess.TraceIDs, aiBatch.TraceID)
+	}
+	err = s.store.SaveJSONItem(discoveryBucket, sess.ID, sess)
+	s.editMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "SAVE_FAILED", "保存搜品结果失败", "")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session":     sess,
+		"reports":     allReports,
+		"added_count": added,
+		"ai_reranked": aiBatch != nil,
+	})
+}
+
+func (s *Server) handleLookupAuditCoupons(w http.ResponseWriter, r *http.Request) {
+	run, err := s.store.GetRun(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "找不到这件商品", "")
+		return
+	}
+	if s.discovery.ConfiguredRemoteCount() == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": false,
+			"matches":    []discovery.CandidateItem{},
+			"reports":    []discovery.SourceRunReport{},
+			"hint":       "尚未在 .env 配置多多进宝 / 京东联盟 / 淘宝联盟 / MCP 凭证；配置后可在此一键反查公开隐藏券与返利预估。",
+		})
+		return
+	}
+	title := run.Input.Title
+	rawURL := run.Input.URL
+	plat := run.Input.Platform
+	if run.Report != nil {
+		if strings.TrimSpace(run.Report.Title) != "" {
+			title = run.Report.Title
+		}
+		if strings.TrimSpace(run.Report.ProductURL) != "" {
+			rawURL = run.Report.ProductURL
+		}
+		if strings.TrimSpace(run.Report.Platform) != "" {
+			plat = run.Report.Platform
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	matches, reps := s.discovery.LookupProductCoupons(ctx, title, rawURL, plat)
+	for i := range reps {
+		reps[i].Error = store.RedactSecrets(reps[i].Error)
+	}
+	if matches == nil {
+		matches = []discovery.CandidateItem{}
+	}
+	if reps == nil {
+		reps = []discovery.SourceRunReport{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": true,
+		"matches":    matches,
+		"reports":    reps,
+		"note":       "公开隐藏券与返利来自联盟推广池（不含小众非推广店及个人账号私域价）；拼多多严打自买返利。",
 	})
 }
 

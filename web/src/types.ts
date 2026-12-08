@@ -742,3 +742,20 @@ export interface DiscoverySession {
   created_at: string;
   updated_at: string;
 }
+
+export interface DiscoverySourceRunReport {
+  source_id: string;
+  source_name: string;
+  ok: boolean;
+  count: number;
+  latency_ms: number;
+  error?: string;
+}
+
+export interface AuditCouponLookupResult {
+  configured: boolean;
+  matches: DiscoveryCandidate[];
+  reports: DiscoverySourceRunReport[];
+  hint?: string;
+  note?: string;
+}

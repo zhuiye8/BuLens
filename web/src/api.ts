@@ -2,6 +2,7 @@ import type {
   AccountDiffPreview,
   AccountDocument,
   AccountQuote,
+  AuditCouponLookupResult,
   AuditRun,
   BasketCampaignPromo,
   BasketItemInput,
@@ -9,6 +10,7 @@ import type {
   BootstrapData,
   BuyerAccount,
   DiscoverySession,
+  DiscoverySourceRunReport,
   DiscoverySourceStatus,
   ModelSlots,
   ModelsPublicView,
@@ -366,6 +368,35 @@ export const api = {
 
   listDiscoverySources(): Promise<{ sources: DiscoverySourceStatus[] }> {
     return request('/api/discovery/sources');
+  },
+
+  testDiscoverySource(id: string): Promise<DiscoverySourceRunReport> {
+    return request(`/api/discovery/sources/${encodeURIComponent(id)}/test`, { method: 'POST' });
+  },
+
+  autoSearchDiscovery(
+    id: string,
+    payload: {
+      query_index?: number;
+      platforms?: string[];
+      source_ids?: string[];
+      use_ai_rerank?: boolean;
+      limit_per_query?: number;
+    } = {},
+  ): Promise<{
+    session: DiscoverySession;
+    reports: DiscoverySourceRunReport[];
+    added_count: number;
+    ai_reranked: boolean;
+  }> {
+    return request(`/api/discovery/sessions/${encodeURIComponent(id)}/search`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  lookupAuditCoupons(runId: string): Promise<AuditCouponLookupResult> {
+    return request(`/api/audits/${encodeURIComponent(runId)}/lookup-coupons`, { method: 'POST' });
   },
 
   listDiscoverySessions(): Promise<{ sessions: DiscoverySession[] }> {

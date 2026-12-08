@@ -17,6 +17,7 @@ import (
 	"buylens/internal/mechanism/imgproc"
 	"buylens/internal/mechanism/jobs"
 	"buylens/internal/mechanism/store"
+	"buylens/internal/policy/discovery"
 	"buylens/internal/policy/llm"
 )
 
@@ -29,6 +30,7 @@ type Server struct {
 	store      *store.Store
 	jobs       *jobs.Manager
 	router     *llm.Router
+	discovery  *discovery.Registry
 	localToken string
 	webFS      fs.FS
 	mux        *http.ServeMux
@@ -40,6 +42,7 @@ func NewServer(cfg *config.Manager, st *store.Store, jm *jobs.Manager, rtr *llm.
 		store:      st,
 		jobs:       jm,
 		router:     rtr,
+		discovery:  discovery.NewRegistry(),
 		localToken: localToken,
 		webFS:      webFS,
 		mux:        http.NewServeMux(),
@@ -76,13 +79,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)
 	s.mux.HandleFunc("POST /api/basket/optimize", s.handleOptimizeBasket)
 
-	// M2 Product Discovery ("帮我找") + M3 pluggable affiliate/MCP source registry
+	// M2/M3 Product Discovery ("帮我找") + live affiliate/MCP source connectors
 	s.mux.HandleFunc("GET /api/discovery/sources", s.handleDiscoverySources)
+	s.mux.HandleFunc("POST /api/discovery/sources/{id}/test", s.handleTestDiscoverySource)
 	s.mux.HandleFunc("GET /api/discovery/sessions", s.handleListDiscoverySessions)
 	s.mux.HandleFunc("POST /api/discovery/plan", s.handlePlanDiscovery)
 	s.mux.HandleFunc("GET /api/discovery/sessions/{id}", s.handleGetDiscoverySession)
 	s.mux.HandleFunc("DELETE /api/discovery/sessions/{id}", s.handleDeleteDiscoverySession)
 	s.mux.HandleFunc("POST /api/discovery/sessions/{id}/ingest", s.handleIngestDiscovery)
+	s.mux.HandleFunc("POST /api/discovery/sessions/{id}/search", s.handleAutoSearchDiscovery)
 	s.mux.HandleFunc("POST /api/discovery/sessions/{id}/promote", s.handlePromoteCandidate)
 
 	// Global rules
@@ -110,6 +115,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/audits/{id}/quotes", s.handleAddAuditQuote)
 	s.mux.HandleFunc("DELETE /api/audits/{id}/quotes/{quoteId}", s.handleDeleteAuditQuote)
 	s.mux.HandleFunc("POST /api/audits/{id}/checklist", s.handleGenerateAuditChecklist)
+	s.mux.HandleFunc("POST /api/audits/{id}/lookup-coupons", s.handleLookupAuditCoupons)
 
 	// Traces
 	s.mux.HandleFunc("GET /api/traces", s.handleListTraces)
@@ -202,14 +208,60 @@ func (s *Server) runAuditPipeline(
 			UserNote:       input.UserNote,
 			SliceCount:     len(allSlices),
 		}); isLinkOnly {
+			var autoQuotes []store.AccountQuote
+			stageMsg := "仅收到分享链接（0 张图）· 已跳过模型调用（0 消耗），待补图核实"
+			if s.discovery != nil && s.discovery.ConfiguredRemoteCount() > 0 {
+				lctx, lcancel := context.WithTimeout(ctx, 10*time.Second)
+				matches, _ := s.discovery.LookupProductCoupons(lctx, fastExt.Title, fastExt.URL, fastExt.Platform)
+				lcancel()
+				if len(matches) > 0 {
+					best := matches[0]
+					if best.ShopName != "" && fastExt.ShopName == "" {
+						fastExt.ShopName = best.ShopName
+					}
+					if best.PriceCents > 0 {
+						fastExt.Pricing.ListedPriceYuan = float64(best.PriceCents) / 100.0
+						fastExt.Pricing.StoreCouponYuan = float64(best.CouponCents) / 100.0
+						fastExt.Pricing.QuoteStage = engine.QuoteStageDetailDisplay
+						fastExt.Pricing.PromoConfidence = "medium"
+					}
+					eff := best.NetEstimateCents
+					if eff <= 0 {
+						eff = best.PriceCents
+					}
+					if eff > 0 {
+						autoQuotes = append(autoQuotes, store.AccountQuote{
+							ID:                  store.NewID("qt"),
+							AccountID:           "public",
+							AccountLabel:        defaultStr(best.ChannelEntry, "联盟公开查券"),
+							Platform:            best.Platform,
+							ChannelEntry:        "联盟隐藏券",
+							QuoteStage:          engine.QuoteStageDetailDisplay,
+							ObservedTotalCents:  eff,
+							PublicCouponCents:   best.CouponCents,
+							RebateEstimateCents: best.RebateEstimateCents,
+							SelfPurchaseRisk:    best.SelfPurchaseRisk,
+							Note:                "已通过官方联盟 API 自动拉取公开券后参考价（非个人账号实付）",
+							CapturedAt:          time.Now(),
+						})
+						stageMsg = fmt.Sprintf("已通过联盟 API 自动查到公开参考价 %s（0 模型消耗），补详情图可完成参数核验", engine.FormatYuan(eff))
+					}
+				}
+			}
 			rules, _ := s.cfg.GlobalRules()
 			report := engine.Evaluate(fastExt, rules, profile)
 			report.BuyerNote = engine.BuildFastPathBuyerNote(report)
+			if len(autoQuotes) > 0 {
+				report.BuyerNote = fmt.Sprintf("已通过官方联盟接口查到公开券后参考价 %s（0 模型消耗）；但联盟接口看不到水洗标/实测参数表与你的 88VIP/PLUS 私域价，请补 1–2 张详情参数图或结算页核实。", engine.FormatYuan(autoQuotes[0].ObservedTotalCents))
+			}
 			report.StyleMatchNote = ""
 			elapsed := time.Since(start).Milliseconds()
-			return rep.Update(store.StatusCompleted, "仅收到分享链接（0 张图）· 已跳过模型调用（0 消耗），待补图核实", func(r *store.AuditRun) {
+			return rep.Update(store.StatusCompleted, stageMsg, func(r *store.AuditRun) {
 				r.Extracted = &fastExt
 				r.Report = &report
+				if len(autoQuotes) > 0 {
+					r.AccountQuotes = append(r.AccountQuotes, autoQuotes...)
+				}
 				if r.MemberReports == nil {
 					r.MemberReports = make(map[string]engine.AuditReport)
 				}
