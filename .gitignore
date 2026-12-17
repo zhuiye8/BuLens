@@ -1,28 +1,18 @@
-# Secrets (never commit real API keys or local tokens)
+# Secrets (never commit API keys or local tokens)
 .env
 .env.*
-!.env.example
 
-# Runtime data (runs, sliced evidence images, traces, local auth token)
+# Runtime & private local data (profile.yaml, ledger.db, evidence screenshots, Chrome cookies)
 data/
 *.db
 *.db-wal
 *.db-shm
 
-# Go build outputs
-bin/
-/buylens
-/buylens.exe
-coverage.out
-
-# Node / Web / Extension
+# Node / Build outputs
 node_modules/
-web/node_modules/
-web/dist/
-extension/node_modules/
-extension/.output/
-extension/.wxt/
-extension/dist/
+packages/*/node_modules/
+packages/*/dist/
+packages/mcp-server/assets/
 *.tsbuildinfo
 
 # OS / Editor

@@ -1,0 +1,317 @@
+import { formatYuan } from "./money.js";
+import type {
+  CandidateAuditInput,
+  ShoppingProfile,
+  TrustTier,
+  Verdict,
+} from "./types.js";
+
+export interface AuditFlag {
+  code: string;
+  severity: "info" | "warn" | "block";
+  message: string;
+}
+
+export interface CandidateAuditResult {
+  candidateId: string;
+  compareGroup: string;
+  trustTier: TrustTier;
+  trustReason: string;
+  verdict: Verdict;
+  score: number; // 0..100 deterministic composite hygiene score
+  flags: AuditFlag[];
+  missingFields: string[];
+  followUpQuestions: string[];
+}
+
+export function classifyStoreTrust(
+  shopName: string,
+  badges: string[] = [],
+  platform: string = "taobao",
+): { tier: TrustTier; reason: string } {
+  const joined = `${shopName} ${badges.join(" ")}`;
+  if (
+    /官方旗舰店|京东自营|天猫超市|天猫国际直营|Apple Store 官方旗舰店|品牌自营/.test(joined) ||
+    (platform === "jd" && /自营/.test(joined))
+  ) {
+    return { tier: "T1", reason: "官方旗舰店或平台自营，正品与售后保障最高" };
+  }
+  if (/旗舰店|专卖店|专营店/.test(shopName) || /品牌授权|假一赔四|正品险/.test(joined)) {
+    return {
+      tier: "T2",
+      reason: "品牌专卖/授权或含正品险保障，建议仍核对货号与吊牌水洗标",
+    };
+  }
+  if (/原创|制衣|工作室|男装馆|服饰店|严选|商店/.test(shopName) && shopName.length >= 4) {
+    return {
+      tier: "T3",
+      reason: "独立店/国潮店，不依赖大牌标，重点核验成分表、平铺尺码与自然光买家秀",
+    };
+  }
+  return {
+    tier: "T4",
+    reason: "未识别品牌背书的普通/通货店铺，需警惕换料减配、无水洗标与色差风险",
+  };
+}
+
+const PREMIUM_FIBERS: Array<{ claimRegex: RegExp; fiberRegex: RegExp; label: string }> = [
+  { claimRegex: /羊毛|绵羊毛|美利奴/, fiberRegex: /羊毛|绵羊毛|美利奴/, label: "羊毛" },
+  { claimRegex: /羊绒|山羊绒/, fiberRegex: /羊绒|山羊绒/, label: "羊绒" },
+  { claimRegex: /桑蚕丝|真丝/, fiberRegex: /桑蚕丝|蚕丝|真丝/, label: "真丝" },
+  { claimRegex: /亚麻/, fiberRegex: /亚麻/, label: "亚麻" },
+];
+
+export function auditCandidate(
+  input: CandidateAuditInput,
+  profile: ShoppingProfile,
+): CandidateAuditResult {
+  const flags: AuditFlag[] = [];
+  const missingFields: string[] = [];
+  const followUpQuestions: string[] = [];
+
+  const { tier: trustTier, reason: trustReason } = classifyStoreTrust(
+    input.shopName,
+    input.shopBadges,
+    input.platform,
+  );
+
+  if (trustTier === "T4") {
+    flags.push({
+      code: "LOW_TRUST_STORE",
+      severity: "warn",
+      message: `店铺「${input.shopName}」属于 T4 无明确品牌背书店铺，谨防低质通货。`,
+    });
+  }
+
+  // Abnormal low price vs official benchmark (anti-counterfeit check)
+  if (
+    input.officialBenchmarkCents &&
+    input.officialBenchmarkCents > 0 &&
+    input.netPriceCents > 0 &&
+    trustTier !== "T1"
+  ) {
+    const ratio = input.netPriceCents / input.officialBenchmarkCents;
+    if (ratio < 0.58) {
+      flags.push({
+        code: "ABNORMAL_LOW_PRICE_RISK",
+        severity: "block",
+        message: `到手价 ${formatYuan(input.netPriceCents)} 仅为官旗基准价 ${formatYuan(input.officialBenchmarkCents)} 的 ${(ratio * 100).toFixed(0)}%，高度疑似打版仿货、剪标或严重减配。`,
+      });
+    } else if (ratio < 0.72) {
+      flags.push({
+        code: "BELOW_OFFICIAL_PRICE_CHECK",
+        severity: "warn",
+        message: `到手价低于官旗基准价 72%（${(ratio * 100).toFixed(0)}%），下单前务必核对品牌货号、吊牌与防伪查验。`,
+      });
+    }
+  }
+
+  const rule = profile.categoryRules[input.category];
+
+  // Budget check
+  if (rule?.budgetCentsRange) {
+    const [minB, maxB] = rule.budgetCentsRange;
+    if (input.netPriceCents > maxB) {
+      flags.push({
+        code: "OVER_BUDGET",
+        severity: "warn",
+        message: `真实到手价 ${formatYuan(input.netPriceCents)} 超出预算上限 ${formatYuan(maxB)}。`,
+      });
+    } else if (minB > 0 && input.netPriceCents < Math.floor(minB * 0.5)) {
+      flags.push({
+        code: "SUSPICIOUSLY_CHEAP",
+        severity: "warn",
+        message: `价格 ${formatYuan(input.netPriceCents)} 远低于品类合理预算下限 ${formatYuan(minB)}，警惕偷工减料。`,
+      });
+    }
+  }
+
+  // Banned keywords check
+  if (rule?.bannedKeywords?.length) {
+    const haystack = `${input.title} ${input.sku ?? ""} ${JSON.stringify(input.specs ?? {})}`;
+    for (const kw of rule.bannedKeywords) {
+      if (kw && haystack.includes(kw)) {
+        flags.push({
+          code: "BANNED_KEYWORD",
+          severity: "block",
+          message: `命中硬性排除词「${kw}」，不符合筛选要求。`,
+        });
+      }
+    }
+  }
+
+  // Composition & <15% concept-addition check
+  if (rule?.requireComposition) {
+    if (!input.composition || input.composition.length === 0) {
+      missingFields.push("composition");
+      followUpQuestions.push("请向客服索要水洗标实拍或完整材质成分百分比。");
+      flags.push({
+        code: "MISSING_COMPOSITION",
+        severity: "warn",
+        message: "缺少真实成分百分比（Fail-Closed：未见成分表前不可判定 PASS）。",
+      });
+    } else {
+      for (const pf of PREMIUM_FIBERS) {
+        if (pf.claimRegex.test(input.title)) {
+          const pct = input.composition
+            .filter((e) => pf.fiberRegex.test(e.material))
+            .reduce((a, b) => a + b.percent, 0);
+          if (pct > 0 && pct < 15) {
+            flags.push({
+              code: "CONCEPT_ADDITION_TRAP",
+              severity: "block",
+              message: `标题宣称含「${pf.label}」，但实际仅占 ${pct}%（<15% 概念添加红线）。`,
+            });
+          } else if (pct === 0) {
+            flags.push({
+              code: "MISLEADING_FABRIC_CLAIM",
+              severity: "block",
+              message: `标题宣称「${pf.label}」，成分表中实际含量为 0%。`,
+            });
+          }
+        }
+      }
+
+      if (/纯棉|全棉|100%棉/.test(input.title) || rule.minCottonPercent) {
+        const cottonPct = input.composition
+          .filter((e) => /棉/.test(e.material))
+          .reduce((a, b) => a + b.percent, 0);
+        const minReq = rule.minCottonPercent ?? 95;
+        if (cottonPct < minReq) {
+          flags.push({
+            code: "INSUFFICIENT_COTTON",
+            severity: "block",
+            message: `含棉量 ${cottonPct}% 低于要求下限 ${minReq}%。`,
+          });
+        }
+      }
+
+      if (rule.maxCheapSyntheticPercent !== undefined) {
+        const synPct = input.composition
+          .filter((e) => /腈纶|晴纶|聚酯纤维|涤纶/.test(e.material))
+          .reduce((a, b) => a + b.percent, 0);
+        if (synPct > rule.maxCheapSyntheticPercent) {
+          flags.push({
+            code: "HIGH_CHEAP_SYNTHETIC",
+            severity: "block",
+            message: `廉价化纤/腈纶占比达 ${synPct}%（上限 ${rule.maxCheapSyntheticPercent}%），易起球闷汗显廉价。`,
+          });
+        }
+      }
+    }
+  }
+
+  // Laundry compatibility check
+  if (profile.laundry.machineWashOnly && input.careInstructions) {
+    if (/仅干洗|不可水洗/.test(input.careInstructions)) {
+      flags.push({
+        code: "DRY_CLEAN_ONLY",
+        severity: "warn",
+        message: `洗护标注「${input.careInstructions}」，与你机洗习惯冲突，日常打理成本高。`,
+      });
+    }
+  }
+
+  // Required specs check
+  if (rule?.requiredSpecs?.length) {
+    for (const specKey of rule.requiredSpecs) {
+      const val = input.specs?.[specKey] ?? input.flatMeasurements?.[specKey];
+      if (val === undefined || val === "") {
+        missingFields.push(specKey);
+        followUpQuestions.push(`请核实规格字段「${specKey}」。`);
+      }
+    }
+  }
+
+  // Size chart & numeric range validation
+  if (rule?.requireSizeChart && !input.hasSizeChartEvidence && !input.flatMeasurements) {
+    missingFields.push("size_chart");
+    followUpQuestions.push("请补齐尺码表（衣长/裤长/大腿围/裤脚宽等平铺数据）。");
+    flags.push({
+      code: "MISSING_SIZE_CHART",
+      severity: "warn",
+      message: "缺少平铺尺码表（Fail-Closed：无法确认上身比例，不可判定 PASS）。",
+    });
+  }
+
+  if (rule?.numericRanges) {
+    for (const [metric, bounds] of Object.entries(rule.numericRanges)) {
+      const rawVal = input.flatMeasurements?.[metric] ?? input.specs?.[metric];
+      const val = typeof rawVal === "number" ? rawVal : undefined;
+      if (val === undefined) {
+        if (!missingFields.includes(metric)) {
+          missingFields.push(metric);
+          followUpQuestions.push(`请补齐关键尺寸「${metric}」${bounds.unit ? `（${bounds.unit}）` : ""}。`);
+        }
+        continue;
+      }
+      const u = bounds.unit ?? "";
+      if (bounds.hardMin !== undefined && val < bounds.hardMin) {
+        flags.push({
+          code: `HARD_MIN_${metric.toUpperCase()}`,
+          severity: "block",
+          message: `${metric}=${val}${u} 低于硬底线 ${bounds.hardMin}${u}。`,
+        });
+      } else if (bounds.hardMax !== undefined && val > bounds.hardMax) {
+        flags.push({
+          code: `HARD_MAX_${metric.toUpperCase()}`,
+          severity: "block",
+          message: `${metric}=${val}${u} 超过硬上限 ${bounds.hardMax}${u}。`,
+        });
+      } else if (
+        (bounds.min !== undefined && val < bounds.min) ||
+        (bounds.max !== undefined && val > bounds.max)
+      ) {
+        flags.push({
+          code: `RANGE_WARN_${metric.toUpperCase()}`,
+          severity: "warn",
+          message: `${metric}=${val}${u} 略偏离理想区间 [${bounds.min ?? "-"}, ${bounds.max ?? "-"}]${u}。`,
+        });
+      }
+    }
+  }
+
+  // Buyer review risk notes
+  if (input.buyerReviewRisks.length > 0) {
+    flags.push({
+      code: "BUYER_REVIEW_ALERTS",
+      severity: "warn",
+      message: `买家秀/差评高频提醒：${input.buyerReviewRisks.join("；")}`,
+    });
+  }
+
+  // Deterministic verdict (Fail-Closed!)
+  const hasBlock = flags.some((f) => f.severity === "block");
+  const hasWarn = flags.some((f) => f.severity === "warn") || missingFields.length > 0;
+
+  let verdict: Verdict = "PASS";
+  if (hasBlock) {
+    verdict = "BLOCK";
+  } else if (hasWarn) {
+    verdict = "WARN";
+  }
+
+  // Score calculation (100 base, transparent deductions)
+  let score = 100;
+  if (trustTier === "T2") score -= 6;
+  if (trustTier === "T3") score -= 12;
+  if (trustTier === "T4") score -= 28;
+  for (const f of flags) {
+    if (f.severity === "block") score -= 35;
+    else if (f.severity === "warn") score -= 10;
+  }
+  score -= Math.min(20, missingFields.length * 6);
+  score = Math.max(0, Math.min(100, score));
+
+  return {
+    candidateId: input.id,
+    compareGroup: input.compareGroup,
+    trustTier,
+    trustReason,
+    verdict,
+    score,
+    flags,
+    missingFields: [...new Set(missingFields)],
+    followUpQuestions: [...new Set(followUpQuestions)],
+  };
+}

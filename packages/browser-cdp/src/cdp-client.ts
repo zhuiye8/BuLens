@@ -1,0 +1,176 @@
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import {
+  assertLocalCdpUrl,
+  assertSafeNavigationUrl,
+  AsyncMutex,
+  detectRiskWall,
+  humanDelay,
+  SessionBudgetGuard,
+  type RiskWallDetection,
+  type SessionBudgetState,
+} from "./safety.js";
+
+export interface BrowserTabSummary {
+  index: number;
+  url: string;
+  title: string;
+  platform: "taobao" | "tmall" | "jd" | "other";
+}
+
+export interface BrowserStatusReport {
+  connected: boolean;
+  cdpUrl: string;
+  browserVersion?: string;
+  tabs: BrowserTabSummary[];
+  budget: SessionBudgetState;
+  launchHint?: string;
+}
+
+export function guessPlatformFromUrl(url: string): "taobao" | "tmall" | "jd" | "other" {
+  if (/tmall\.com|tmall\.hk/i.test(url)) return "tmall";
+  if (/taobao\.com/i.test(url)) return "taobao";
+  if (/jd\.com/i.test(url)) return "jd";
+  return "other";
+}
+
+export class ShoppingCdpClient {
+  readonly cdpUrl: string;
+  readonly budget: SessionBudgetGuard;
+  private readonly mutex = new AsyncMutex();
+
+  constructor(cdpUrl = process.env.BUYLENS_CDP_URL || "http://127.0.0.1:9333") {
+    this.cdpUrl = assertLocalCdpUrl(cdpUrl);
+    this.budget = new SessionBudgetGuard();
+  }
+
+  private async fetchVersionInfo(): Promise<{ Browser?: string } | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const res = await fetch(`${this.cdpUrl}/json/version`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as { Browser?: string };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async checkStatus(): Promise<BrowserStatusReport> {
+    const version = await this.fetchVersionInfo();
+    if (!version) {
+      return {
+        connected: false,
+        cdpUrl: this.cdpUrl,
+        tabs: [],
+        budget: this.budget.snapshot(),
+        launchHint:
+          "未检测到购物专用 Chrome。请先运行 powershell -ExecutionPolicy Bypass -File scripts/launch-shopping-chrome.ps1 启动专用窗口并扫码登录淘宝/京东。",
+      };
+    }
+
+    return this.mutex.runExclusive(async () => {
+      let browser: Browser | null = null;
+      try {
+        browser = await chromium.connectOverCDP(this.cdpUrl, { timeout: 5000 });
+        const tabs: BrowserTabSummary[] = [];
+        let idx = 0;
+        for (const ctx of browser.contexts()) {
+          for (const page of ctx.pages()) {
+            const url = page.url();
+            let title = "";
+            try {
+              title = await page.title();
+            } catch {
+              title = "";
+            }
+            tabs.push({
+              index: idx++,
+              url,
+              title,
+              platform: guessPlatformFromUrl(url),
+            });
+          }
+        }
+        return {
+          connected: true,
+          cdpUrl: this.cdpUrl,
+          browserVersion: version.Browser,
+          tabs,
+          budget: this.budget.snapshot(),
+        };
+      } finally {
+        if (browser) {
+          await browser.close().catch(() => {});
+        }
+      }
+    });
+  }
+
+  async withBrowserContext<T>(
+    fn: (context: BrowserContext) => Promise<T>,
+  ): Promise<T> {
+    const version = await this.fetchVersionInfo();
+    if (!version) {
+      throw new Error(
+        `Cannot connect to Shopping Chrome at ${this.cdpUrl}. Launch it first with: powershell -ExecutionPolicy Bypass -File scripts/launch-shopping-chrome.ps1`,
+      );
+    }
+
+    return this.mutex.runExclusive(async () => {
+      const browser = await chromium.connectOverCDP(this.cdpUrl, { timeout: 8000 });
+      try {
+        const context = browser.contexts()[0] ?? (await browser.newContext());
+        return await fn(context);
+      } finally {
+        // Disconnect CDP client cleanly without closing the user's Chrome process
+        await browser.close().catch(() => {});
+      }
+    });
+  }
+
+  async findOrOpenTab(
+    context: BrowserContext,
+    urlMatch?: RegExp,
+  ): Promise<{ page: Page; created: boolean }> {
+    const pages = context.pages();
+    if (urlMatch) {
+      const existing = pages.find((p) => urlMatch.test(p.url()));
+      if (existing) {
+        return { page: existing, created: false };
+      }
+    }
+    const page = await context.newPage();
+    return { page, created: true };
+  }
+
+  async safeNavigateAndCheck(
+    page: Page,
+    url: string,
+    waitMs = 1500,
+  ): Promise<RiskWallDetection> {
+    assertSafeNavigationUrl(url);
+    await humanDelay(450, 950);
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
+    await page.waitForTimeout(waitMs);
+    const currentUrl = page.url();
+    const title = await page.title().catch(() => "");
+    const bodySnippet = await page
+      .evaluate(() => (document.body?.innerText || "").slice(0, 2500))
+      .catch(() => "");
+    return detectRiskWall(currentUrl, title, bodySnippet);
+  }
+
+  async humanScroll(page: Page, steps = 4): Promise<void> {
+    for (let i = 0; i < steps; i++) {
+      const delta = 520 + Math.floor(Math.random() * 280);
+      await page.mouse.wheel(0, delta).catch(async () => {
+        await page.evaluate((dy) => window.scrollBy(0, dy), delta);
+      });
+      await humanDelay(550, 1050);
+    }
+  }
+}

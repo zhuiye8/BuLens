@@ -1,0 +1,23 @@
+{
+  "name": "buylens-v2",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @buylens/core build && pnpm --filter @buylens/browser-cdp build && pnpm --filter @buylens/mcp-app build && pnpm --filter @buylens/mcp-server build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "eval": "vitest run evals/",
+    "mcp:start": "node packages/mcp-server/dist/index.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

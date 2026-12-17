@@ -1,0 +1,572 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import {
+  auditCandidate,
+  CandidateAuditInputSchema,
+  CheckoutItemInputSchema,
+  formatYuan,
+  loadProfile,
+  PlatformSchema,
+  saveProfileAtomic,
+  ShoppingLedger,
+  ShoppingProfileSchema,
+  solveCheckoutPlan,
+  ThresholdBaselineModeSchema,
+  TrustTierSchema,
+  WalletSnapshotSchema,
+} from "@buylens/core";
+import {
+  inspectItemViaCdp,
+  searchFunnelViaCdp,
+  ShoppingCdpClient,
+  syncAccountViaCdp,
+} from "@buylens/browser-cdp";
+
+const DATA_DIR = path.resolve(
+  process.env.BUYLENS_DATA_DIR || path.join(process.cwd(), "data"),
+);
+const PROFILE_PATH = path.join(DATA_DIR, "profile.yaml");
+const LEDGER_DB_PATH = path.join(DATA_DIR, "ledger.db");
+const EVIDENCE_DIR = path.join(DATA_DIR, "evidence");
+
+const WORKBENCH_APP_URI = "ui://buylens/workbench.html";
+const WORKBENCH_HTML_PATH = path.resolve(
+  process.env.BUYLENS_APP_HTML ||
+    path.join(import.meta.dirname, "../assets/workbench.html"),
+);
+
+const ledger = new ShoppingLedger(LEDGER_DB_PATH);
+const cdp = new ShoppingCdpClient(process.env.BUYLENS_CDP_URL || "http://127.0.0.1:9333");
+
+function jsonResult(data: Record<string, unknown>, isError = false, includeStructured = false) {
+  const base = {
+    isError,
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(data, null, 2),
+      },
+    ],
+  };
+  if (includeStructured && !isError) {
+    return {
+      ...base,
+      structuredContent: data,
+    };
+  }
+  return base;
+}
+
+function formatGroupCandidates(compareGroup: string) {
+  const records = ledger.listCompareGroup(compareGroup);
+  return records.map((r) => ({
+    id: r.id,
+    title: r.title,
+    shopName: r.shopName,
+    platform: r.platform,
+    trustTier: r.trustTier,
+    verdict: r.verdict,
+    score: r.score,
+    netPriceCents: r.netPriceCents,
+    netPriceText: formatYuan(r.netPriceCents),
+    url: r.url,
+    sku: r.input.sku,
+    modelNo: r.input.modelNo,
+    composition: r.input.composition,
+    flatMeasurements: r.input.flatMeasurements,
+    visualNotes: r.input.visualNotes,
+    buyerReviewRisks: r.input.buyerReviewRisks,
+    evidenceImages: r.input.evidenceImages,
+    flags: r.audit.flags,
+    missingFields: r.audit.missingFields,
+  }));
+}
+
+const server = new McpServer({
+  name: "buylens-shopping",
+  version: "2.0.0",
+});
+
+// UI Resource for MCP Apps (Antigravity & Goose compatible SEP-1865)
+server.registerResource(
+  "BuyLens Workbench UI",
+  WORKBENCH_APP_URI,
+  {
+    title: "BuyLens 买手工作台",
+    description: "交互式同款跨店证据横评卡与 0-Token 凑单拆单试算面板",
+    mimeType: "text/html;profile=mcp-app",
+    _meta: {
+      ui: { prefersBorder: false },
+    },
+  },
+  async () => {
+    const html = fs.existsSync(WORKBENCH_HTML_PATH)
+      ? fs.readFileSync(WORKBENCH_HTML_PATH, "utf-8")
+      : "<!doctype html><html><body><p>BuyLens Workbench UI not built yet. Run pnpm --filter @buylens/mcp-app build.</p></body></html>";
+    return {
+      contents: [
+        {
+          uri: WORKBENCH_APP_URI,
+          mimeType: "text/html;profile=mcp-app",
+          text: html,
+        },
+      ],
+    };
+  },
+);
+
+// 1. browser_status
+server.registerTool(
+  "browser_status",
+  {
+    title: "检查购物浏览器状态",
+    description:
+      "Check dedicated Shopping Chrome CDP status (127.0.0.1:9333), open tabs, and remaining per-session step budget. Optionally reset the session budget for a new shopping round.",
+    inputSchema: {
+      resetBudget: z
+        .boolean()
+        .optional()
+        .describe("Set true to reset search/detail page step budget for a new user-approved round"),
+      maxDetailPages: z
+        .number()
+        .int()
+        .min(1)
+        .max(8)
+        .optional()
+        .describe("Optional detail page cap for this round (default 5, hard max 8)"),
+    },
+  },
+  async ({ resetBudget, maxDetailPages }) => {
+    try {
+      if (resetBudget) {
+        cdp.budget.reset(maxDetailPages);
+      }
+      const status = await cdp.checkStatus();
+      return jsonResult(status as unknown as Record<string, unknown>);
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// 2. browser_sync_account
+server.registerTool(
+  "browser_sync_account",
+  {
+    title: "同步实时卡券与购物车",
+    description:
+      "Sync live coupons/vouchers, membership (88VIP/JD PLUS), active campaign, and cart items from the logged-in Shopping Chrome via CDP, and save the snapshot into local SQLite ledger. Pauses with NEED_HUMAN on login or CAPTCHA.",
+    inputSchema: {
+      platform: z.enum(["taobao", "tmall", "jd"]).describe("Target platform to sync"),
+    },
+  },
+  async ({ platform }) => {
+    try {
+      const res = await syncAccountViaCdp(cdp, platform);
+      if (res.status === "OK" && res.wallet) {
+        ledger.saveWalletSnapshot(res.wallet);
+      }
+      return jsonResult(res as unknown as Record<string, unknown>);
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// 3. browser_search_funnel
+server.registerTool(
+  "browser_search_funnel",
+  {
+    title: "漏斗式搜索初筛",
+    description:
+      "Run a 1-page search on Taobao/Tmall/JD via Shopping Chrome CDP and apply 0-token deterministic funnel pruning (budget, banned keywords, T1-T4 store trust tier) BEFORE opening any detail page.",
+    inputSchema: {
+      platform: z.enum(["taobao", "tmall", "jd"]),
+      query: z.string().min(1),
+      minPriceCents: z.number().int().nonnegative().optional(),
+      maxPriceCents: z.number().int().nonnegative().optional(),
+      bannedKeywords: z.array(z.string()).optional(),
+      minTrustTier: TrustTierSchema.optional().describe(
+        "Minimum store trust tier to keep: T1 (official flagship/JD self-op), T2 (authorized), T3 (indie brand), T4 (all)",
+      ),
+      maxResults: z.number().int().min(1).max(12).optional(),
+    },
+  },
+  async (args) => {
+    try {
+      const res = await searchFunnelViaCdp(cdp, args);
+      return jsonResult({
+        ...res,
+        budget: cdp.budget.snapshot(),
+      });
+    } catch (err) {
+      return jsonResult({ error: String(err), budget: cdp.budget.snapshot() }, true);
+    }
+  },
+);
+
+// 4. browser_inspect_item
+server.registerTool(
+  "browser_inspect_item",
+  {
+    title: "深挖单个候选详情页",
+    description:
+      "Slowly inspect ONE finalist product detail page via Shopping Chrome CDP under hard step-budget protection. Extracts specs, promo tags, trust tier, image URLs, and saves local evidence screenshot. Strictly blocks checkout/payment URLs.",
+    inputSchema: {
+      url: z.string().url(),
+      itemId: z.string().optional(),
+      captureScreenshot: z.boolean().optional().default(true),
+    },
+  },
+  async ({ url, itemId, captureScreenshot }) => {
+    try {
+      const res = await inspectItemViaCdp(cdp, {
+        url,
+        itemId,
+        evidenceRootDir: EVIDENCE_DIR,
+        captureScreenshot,
+      });
+      return jsonResult({
+        ...res,
+        budget: cdp.budget.snapshot(),
+      });
+    } catch (err) {
+      return jsonResult({ error: String(err), budget: cdp.budget.snapshot() }, true);
+    }
+  },
+);
+
+// 5. shopping_profile
+server.registerTool(
+  "shopping_profile",
+  {
+    title: "读写个人购物档案",
+    description:
+      "Read or update the user's persistent shopping profile (body measurements, shoe size, existing wardrobe, laundry habits, and category hard rules) stored in cache-stable sorted YAML.",
+    inputSchema: {
+      action: z.enum(["get", "update"]),
+      profile: ShoppingProfileSchema.optional().describe(
+        "Full validated profile object (required when action is 'update')",
+      ),
+    },
+  },
+  async ({ action, profile }) => {
+    try {
+      if (action === "get") {
+        const loaded = loadProfile(PROFILE_PATH);
+        return jsonResult({ profilePath: PROFILE_PATH, profile: loaded });
+      }
+      if (!profile) {
+        return jsonResult(
+          { error: "profile object is required when action is 'update'" },
+          true,
+        );
+      }
+      const saved = saveProfileAtomic(PROFILE_PATH, profile);
+      return jsonResult({
+        saved: true,
+        profilePath: PROFILE_PATH,
+        profile: saved,
+      });
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// 6. audit_candidate
+server.registerTool(
+  "audit_candidate",
+  {
+    title: "审校候选商品防坑",
+    description:
+      "Run deterministic 0-token authenticity, fabric (<15% concept trap), laundry, and flat-lay fit audit with Fail-Closed verdict capping against the user's shopping profile. Optionally saves directly into the cross-store compare ledger.",
+    inputSchema: {
+      candidate: CandidateAuditInputSchema,
+      saveToLedger: z.boolean().optional().default(true),
+    },
+  },
+  async ({ candidate, saveToLedger }) => {
+    try {
+      const profile = loadProfile(PROFILE_PATH);
+      const audit = auditCandidate(candidate, profile);
+      if (saveToLedger) {
+        ledger.upsertCandidate(candidate, audit);
+      }
+      return jsonResult({
+        savedToLedger: saveToLedger,
+        netPriceText: formatYuan(candidate.netPriceCents),
+        audit,
+      });
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// 7. compare_ledger (MCP App enabled — also supports side-pane launch with `{}`!)
+server.registerTool(
+  "compare_ledger",
+  {
+    title: "BuyLens 横评账本",
+    description:
+      "Query or manage cross-store candidate comparison groups and saved real-time wallet/coupon snapshots in local SQLite. Renders interactive evidence comparison cards via MCP App.",
+    inputSchema: {
+      action: z
+        .enum([
+          "list_groups",
+          "get_group",
+          "delete_candidate",
+          "list_wallets",
+          "save_wallet",
+        ])
+        .optional()
+        .default("list_groups"),
+      compareGroup: z.string().optional(),
+      candidateId: z.string().optional(),
+      wallet: WalletSnapshotSchema.optional(),
+    },
+    _meta: {
+      ui: { resourceUri: WORKBENCH_APP_URI },
+      "com.google.antigravity/ui": {
+        entrypoints: [
+          { type: "aux_pane", title: "BuyLens 买手台" },
+        ],
+      },
+    },
+  },
+  async ({ action, compareGroup, candidateId, wallet }) => {
+    try {
+      const groups = ledger.listAllGroups();
+      const wallets = ledger.listWallets();
+
+      switch (action) {
+        case "list_groups": {
+          const firstGroup = compareGroup || groups[0]?.compareGroup;
+          return jsonResult(
+            {
+              view: "workbench",
+              groups,
+              wallets,
+              compareGroup: firstGroup,
+              candidates: firstGroup ? formatGroupCandidates(firstGroup) : [],
+            },
+            false,
+            true,
+          );
+        }
+        case "get_group": {
+          const target = compareGroup || groups[0]?.compareGroup;
+          if (!target) {
+            return jsonResult(
+              { view: "compare", groups, wallets, count: 0, candidates: [] },
+              false,
+              true,
+            );
+          }
+          const candidates = formatGroupCandidates(target);
+          return jsonResult(
+            {
+              view: "compare",
+              groups,
+              wallets,
+              compareGroup: target,
+              count: candidates.length,
+              candidates,
+            },
+            false,
+            true,
+          );
+        }
+        case "delete_candidate": {
+          if (!candidateId) {
+            return jsonResult({ error: "candidateId is required" }, true);
+          }
+          return jsonResult({ deleted: ledger.deleteCandidate(candidateId) });
+        }
+        case "list_wallets":
+          return jsonResult({ wallets, groups }, false, true);
+        case "save_wallet": {
+          if (!wallet) {
+            return jsonResult({ error: "wallet snapshot is required" }, true);
+          }
+          const saved = ledger.saveWalletSnapshot(wallet);
+          return jsonResult({ saved: true, wallet: saved });
+        }
+      }
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// 8. solve_checkout_plan (MCP App enabled — renders interactive checkout/split calculator!)
+server.registerTool(
+  "solve_checkout_plan",
+  {
+    title: "凑单与拆单精算",
+    description:
+      "0-token deterministic integer-cent 5-layer checkout, multi-order optimal voucher splitting (Taobao 88VIP & JD PLUS mutex auto-pick & percentage vouchers), gap-to-next-tier hints, filler-pool bundle optimization, dual-mode threshold verification, and single-item return simulation.",
+    inputSchema: {
+      items: z.array(CheckoutItemInputSchema).min(1).max(10),
+      walletPlatform: PlatformSchema.optional().describe(
+        "Load the latest saved wallet snapshot for this platform if inline wallet is omitted",
+      ),
+      wallet: WalletSnapshotSchema.optional().describe(
+        "Inline real-time wallet snapshot (overrides saved snapshot if provided)",
+      ),
+      fillerPool: z.array(CheckoutItemInputSchema).optional(),
+      thresholdMode: ThresholdBaselineModeSchema.optional().default("before_cash_subsidy"),
+      allowSplitOrders: z.boolean().optional().default(true),
+      maxSubOrders: z.number().int().min(1).max(4).optional().default(3),
+    },
+    _meta: {
+      ui: { resourceUri: WORKBENCH_APP_URI },
+    },
+  },
+  async ({
+    items,
+    walletPlatform,
+    wallet,
+    fillerPool,
+    thresholdMode,
+    allowSplitOrders,
+    maxSubOrders,
+  }) => {
+    try {
+      const targetPlatform = walletPlatform ?? items[0]?.platform ?? "taobao";
+      const resolvedWallet =
+        wallet ??
+        ledger.getLatestWallet(targetPlatform) ??
+        WalletSnapshotSchema.parse({
+          platform: targetPlatform,
+          membership: "none",
+          memberDiscountRate: 1,
+          vouchers: [],
+        });
+
+      const plan = solveCheckoutPlan({
+        items,
+        wallet: resolvedWallet,
+        fillerPool,
+        thresholdMode,
+        allowSplitOrders,
+        maxSubOrders,
+      });
+
+      const payload = {
+        ...plan,
+        view: "checkout",
+        walletPlatform: resolvedWallet.platform,
+        allowSplitOrders,
+        inputItems: items,
+        wallets: ledger.listWallets(),
+        groups: ledger.listAllGroups(),
+      };
+      return jsonResult(payload, false, true);
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// App-only helper 1: load workbench groups/candidates/wallets (hidden from LLM -> 0 prompt tokens)
+server.registerTool(
+  "app_workbench_state",
+  {
+    title: "Workbench State",
+    description: "App-only tool to load compare groups, candidates, and wallets.",
+    inputSchema: {
+      compareGroup: z.string().optional(),
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+  },
+  async ({ compareGroup }) => {
+    const groups = ledger.listAllGroups();
+    const wallets = ledger.listWallets();
+    const selected = compareGroup || groups[0]?.compareGroup;
+    return jsonResult(
+      {
+        groups,
+        wallets,
+        compareGroup: selected,
+        candidates: selected ? formatGroupCandidates(selected) : [],
+      },
+      false,
+      true,
+    );
+  },
+);
+
+// App-only helper 2: live 0-token checkout recalculation when user toggles checkboxes in UI
+server.registerTool(
+  "app_recalc_checkout",
+  {
+    title: "Recalculate Checkout Plan",
+    description: "App-only 0-token recalculation triggered by interactive checkboxes.",
+    inputSchema: {
+      items: z.array(CheckoutItemInputSchema).min(1).max(10),
+      walletPlatform: PlatformSchema.optional().default("taobao"),
+      allowSplitOrders: z.boolean().optional().default(true),
+      thresholdMode: ThresholdBaselineModeSchema.optional().default("before_cash_subsidy"),
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+  },
+  async ({ items, walletPlatform, allowSplitOrders, thresholdMode }) => {
+    const resolvedWallet =
+      ledger.getLatestWallet(walletPlatform) ??
+      WalletSnapshotSchema.parse({
+        platform: walletPlatform,
+        membership: "none",
+        memberDiscountRate: 1,
+        vouchers: [],
+      });
+    const plan = solveCheckoutPlan({
+      items,
+      wallet: resolvedWallet,
+      allowSplitOrders,
+      thresholdMode,
+    });
+    return jsonResult(
+      {
+        plan,
+        walletPlatform,
+        allowSplitOrders,
+        thresholdMode,
+      },
+      false,
+      true,
+    );
+  },
+);
+
+async function main(): Promise<void> {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error(
+    `[buylens-mcp v2.0.0] Stdio server connected (dataDir=${DATA_DIR}, cdp=${cdp.cdpUrl})`,
+  );
+}
+
+process.on("SIGINT", () => {
+  ledger.close();
+  process.exit(0);
+});
+process.on("SIGTERM", () => {
+  ledger.close();
+  process.exit(0);
+});
+
+main().catch((err) => {
+  console.error("[buylens-mcp] Fatal startup error:", err);
+  ledger.close();
+  process.exit(1);
+});
