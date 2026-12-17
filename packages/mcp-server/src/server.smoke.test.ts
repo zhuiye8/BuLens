@@ -57,7 +57,7 @@ describe("BuyLens v2 MCP Server End-to-End Stdio Smoke Test", () => {
       expect(uiRes?.mimeType).toBe("text/html;profile=mcp-app");
       const readRes = await client.readResource({ uri: "ui://buylens/workbench.html" });
       const htmlContent = (readRes.contents[0] as { text?: string })?.text || "";
-      expect(htmlContent).toContain("BuyLens 买手工作台");
+      expect(htmlContent).toContain("拾度 · Curato");
       expect(htmlContent.length).toBeGreaterThan(2000);
       expect(htmlContent.length).toBeLessThan(10 * 1024 * 1024);
 

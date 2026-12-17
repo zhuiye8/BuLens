@@ -1,6 +1,12 @@
-# BuyLens v2 — Pure-TS All-in-One Shopping MCP
+<p align="center">
+  <img src="./assets/curato-logo.jpg" width="96" height="96" alt="拾度 · Curato Logo" />
+</p>
 
-BuyLens v2 是一个本地优先、低 Token、可解放双手的个人电商购物 MCP Server（适用于 **Antigravity、Goose、DSH v0.3、Claude Code** 等任意支持标准 MCP 的宿主）。
+# 拾度 · Curato（BuyLens v2）
+
+**拾度 · Curato** 是一个本地优先、低 Token、可解放双手的个人电商买手 MCP Server（适用于 **Antigravity、Goose、DSH v0.3、Claude Code** 等任意支持标准 MCP 的宿主）。
+
+> 「拾」为严选、「度」为尺度与分寸 —— 既替你分毫必究地算清真实到手价与多单凑券，也替你守住尺码、成分与正版底线。
 
 核心设计理念：**把能写死的算价、凑单、审品、账本与前置剪枝全部做成 0 Token 确定性 TypeScript 代码；只把最值的视觉/审美判断留给宿主大模型。**
 

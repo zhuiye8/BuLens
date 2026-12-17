@@ -93,11 +93,11 @@ const server = new McpServer({
 
 // UI Resource for MCP Apps (Antigravity & Goose compatible SEP-1865)
 server.registerResource(
-  "BuyLens Workbench UI",
+  "拾度 · Curato 买手工作台",
   WORKBENCH_APP_URI,
   {
-    title: "BuyLens 买手工作台",
-    description: "交互式同款跨店证据横评卡与 0-Token 凑单拆单试算面板",
+    title: "拾度 · Curato",
+    description: "多成员身体/风格档案、同款跨店证据横评卡与 0-Token 凑单拆单试算面板",
     mimeType: "text/html;profile=mcp-app",
     _meta: {
       ui: { prefersBorder: false },
@@ -404,7 +404,7 @@ server.registerTool(
       ui: { resourceUri: WORKBENCH_APP_URI },
       "com.google.antigravity/ui": {
         entrypoints: [
-          { type: "aux_pane", title: "BuyLens 买手台" },
+          { type: "aux_pane", title: "拾度 · Curato" },
         ],
       },
     },
