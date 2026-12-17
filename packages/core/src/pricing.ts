@@ -705,23 +705,33 @@ function generatePartitions<T>(items: T[], maxGroups: number): T[][][] {
   return results;
 }
 
-/** Assigns distinct vouchers optimally to a fixed list of item groups. */
+/** Assigns distinct vouchers optimally to a fixed list of item groups using a shared subset memo cache. */
 function assignVouchersToPartition(
   groups: CheckoutItemInput[][],
   wallet: WalletSnapshot,
   voucherPool: Voucher[],
   thresholdMode: ThresholdBaselineMode,
   allVouchers: Voucher[],
+  memo: Map<string, SolvedSubOrder>,
 ): { totalPayCents: Cents; subOrders: SolvedSubOrder[] } {
-  // Precompute pay matrix: cost[g][v] where v = -1 means no voucher
   const m = groups.length;
   const k = voucherPool.length;
-  const noVoucherOrders = groups.map((g, gi) =>
-    evaluateSubOrder(g, wallet, null, thresholdMode, gi + 1, allVouchers),
-  );
+
+  const evalCached = (group: CheckoutItemInput[], v: Voucher | null, gi: number): SolvedSubOrder => {
+    const key = `${group.map((x) => x.id).join(",")}::${v ? v.id : "_none_"}`;
+    const cached = memo.get(key);
+    if (cached) {
+      return cached.orderIndex === gi + 1 ? cached : { ...cached, orderIndex: gi + 1 };
+    }
+    const computed = evaluateSubOrder(group, wallet, v, thresholdMode, gi + 1, allVouchers);
+    memo.set(key, computed);
+    return computed;
+  };
+
+  const noVoucherOrders = groups.map((g, gi) => evalCached(g, null, gi));
   const withVoucherOrders: Array<Array<SolvedSubOrder | null>> = groups.map((g, gi) =>
     voucherPool.map((v) => {
-      const ord = evaluateSubOrder(g, wallet, v, thresholdMode, gi + 1, allVouchers);
+      const ord = evalCached(g, v, gi);
       return ord.appliedVoucher ? ord : null;
     }),
   );
@@ -798,6 +808,7 @@ function solveCore(
 
   let bestTotalPayCents = singleOrder.payTotalCents;
   let bestSubOrders: SolvedSubOrder[] = [singleOrder];
+  const subsetMemo = new Map<string, SolvedSubOrder>();
 
   for (const partition of partitions) {
     if (partition.length === 1) continue;
@@ -807,6 +818,7 @@ function solveCore(
       activeVouchers,
       thresholdMode,
       wallet.vouchers,
+      subsetMemo,
     );
     // Prefer lower pay; tie-break by fewer orders
     if (

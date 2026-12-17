@@ -159,14 +159,16 @@ server.registerTool(
   {
     title: "同步实时卡券与购物车",
     description:
-      "Sync live coupons/vouchers, membership (88VIP/JD PLUS), active campaign, and cart items from the logged-in Shopping Chrome via CDP, and save the snapshot into local SQLite ledger. Pauses with NEED_HUMAN on login or CAPTCHA.",
+      "Sync live coupons/vouchers, membership (88VIP/JD PLUS), active campaign, and cart items from the logged-in Shopping Chrome via CDP (with 180s sub-millisecond TTL cache; set forceRefresh=true to bypass), and save the snapshot into local SQLite ledger. Pauses with NEED_HUMAN on login or CAPTCHA.",
     inputSchema: {
       platform: z.enum(["taobao", "tmall", "jd"]).describe("Target platform to sync"),
+      forceRefresh: z.boolean().optional().default(false),
+      fastMode: z.boolean().optional().default(true),
     },
   },
-  async ({ platform }) => {
+  async ({ platform, forceRefresh, fastMode }) => {
     try {
-      const res = await syncAccountViaCdp(cdp, platform);
+      const res = await syncAccountViaCdp(cdp, platform, { forceRefresh, fastMode });
       if (res.status === "OK") {
         if (res.wallet) {
           ledger.saveWalletSnapshot(res.wallet);
@@ -188,7 +190,7 @@ server.registerTool(
   {
     title: "漏斗式搜索初筛",
     description:
-      "Run a 1-page search on Taobao/Tmall/JD via Shopping Chrome CDP and apply 0-token deterministic funnel pruning (budget, banned keywords, T1-T4 store trust tier) BEFORE opening any detail page.",
+      "Run a 1-page search on Taobao/Tmall/JD via Shopping Chrome CDP (with 300s sub-millisecond TTL cache) and apply 0-token deterministic funnel pruning (budget, banned keywords, T1-T4 store trust tier) BEFORE opening any detail page.",
     inputSchema: {
       platform: z.enum(["taobao", "tmall", "jd"]),
       query: z.string().min(1),
@@ -199,6 +201,8 @@ server.registerTool(
         "Minimum store trust tier to keep: T1 (official flagship/JD self-op), T2 (authorized), T3 (indie brand), T4 (all)",
       ),
       maxResults: z.number().int().min(1).max(12).optional(),
+      forceRefresh: z.boolean().optional().default(false),
+      fastMode: z.boolean().optional().default(true),
     },
   },
   async (args) => {
@@ -220,20 +224,24 @@ server.registerTool(
   {
     title: "深挖单个候选详情页",
     description:
-      "Slowly inspect ONE finalist product detail page via Shopping Chrome CDP under hard step-budget protection. Extracts specs, promo tags, trust tier, image URLs, and saves local evidence screenshot. Strictly blocks checkout/payment URLs.",
+      "Inspect ONE finalist product detail page via Shopping Chrome CDP under hard step-budget protection (with 300s sub-millisecond TTL cache). Extracts specs, promo tags, trust tier, size chart, review snippets, image URLs, and optional local evidence screenshot. Strictly blocks checkout/payment URLs.",
     inputSchema: {
       url: z.string().url(),
       itemId: z.string().optional(),
       captureScreenshot: z.boolean().optional().default(true),
+      forceRefresh: z.boolean().optional().default(false),
+      fastMode: z.boolean().optional().default(true),
     },
   },
-  async ({ url, itemId, captureScreenshot }) => {
+  async ({ url, itemId, captureScreenshot, forceRefresh, fastMode }) => {
     try {
       const res = await inspectItemViaCdp(cdp, {
         url,
         itemId,
         evidenceRootDir: EVIDENCE_DIR,
         captureScreenshot,
+        forceRefresh,
+        fastMode,
       });
       return jsonResult({
         ...res,
@@ -567,12 +575,16 @@ async function main(): Promise<void> {
 }
 
 process.on("SIGINT", () => {
-  ledger.close();
-  process.exit(0);
+  void cdp.dispose().finally(() => {
+    ledger.close();
+    process.exit(0);
+  });
 });
 process.on("SIGTERM", () => {
-  ledger.close();
-  process.exit(0);
+  void cdp.dispose().finally(() => {
+    ledger.close();
+    process.exit(0);
+  });
 });
 
 main().catch((err) => {

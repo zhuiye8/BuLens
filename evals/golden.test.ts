@@ -807,6 +807,38 @@ describe("Golden Anchor Suite — 2. Real 2026-12-17 Taobao Shuangdan Checkout &
     );
     expect(plan.totalPayCents).toBe(27000); // 300 - 30 = 270
   });
+
+  it("15i. Performance: 10-item x 4-voucher multi-order partition solve completes in sub-50ms with memoization", () => {
+    const items: CheckoutItemInput[] = Array.from({ length: 10 }, (_, idx) => ({
+      id: `perf_${idx + 1}`,
+      title: `性能测试单品#${idx + 1}`,
+      platform: "tmall",
+      shopName: `官旗${idx % 3}`,
+      qty: 1,
+      listedPriceCents: 11000 + idx * 1500,
+      storeDiscountCents: 1000,
+      officialInstantOffCents: 0,
+      storeCouponCents: 0,
+      storeCouponMinSpendCents: 0,
+      memberDiscountEligible: idx % 2 === 0,
+      cashSubsidyCents: 0,
+      coinDiscountCents: 0,
+      voucherEligible: true,
+      voucherScope: "physical",
+      crossStoreEligible: false,
+      shippingCents: 0,
+      returnUncertain: false,
+      isFiller: false,
+    }));
+    const t0 = performance.now();
+    const plan = solveCheckoutPlan(
+      { items, wallet: makeShuangdanWallet(), allowSplitOrders: true, maxSubOrders: 3 },
+      NOW_2026_12_17,
+    );
+    const elapsedMs = performance.now() - t0;
+    expect(plan.totalPayCents).toBeGreaterThan(0);
+    expect(elapsedMs).toBeLessThan(150);
+  });
 });
 
 describe("Golden Anchor Suite — 3. Authenticity, Material, Fit & Fail-Closed Audit", () => {

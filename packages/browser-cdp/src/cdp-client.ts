@@ -26,6 +26,14 @@ export interface BrowserStatusReport {
   launchHint?: string;
 }
 
+export interface NavigateOptions {
+  readySelector?: string;
+  readyTimeoutMs?: number;
+  settleMs?: number;
+  fastMode?: boolean;
+  blockHeavyMedia?: boolean;
+}
+
 export function guessPlatformFromUrl(url: string): "taobao" | "tmall" | "jd" | "other" {
   if (/tmall\.com|tmall\.hk/i.test(url)) return "tmall";
   if (/taobao\.com/i.test(url)) return "taobao";
@@ -37,6 +45,8 @@ export class ShoppingCdpClient {
   readonly cdpUrl: string;
   readonly budget: SessionBudgetGuard;
   private readonly mutex = new AsyncMutex();
+  private cachedBrowser: Browser | null = null;
+  private cachedVersion: string | undefined;
 
   constructor(cdpUrl = process.env.BUYLENS_CDP_URL || "http://127.0.0.1:9333") {
     this.cdpUrl = assertLocalCdpUrl(cdpUrl);
@@ -45,7 +55,7 @@ export class ShoppingCdpClient {
 
   private async fetchVersionInfo(): Promise<{ Browser?: string } | null> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
+    const timer = setTimeout(() => controller.abort(), 1200);
     try {
       const res = await fetch(`${this.cdpUrl}/json/version`, {
         signal: controller.signal,
@@ -59,77 +69,110 @@ export class ShoppingCdpClient {
     }
   }
 
-  async checkStatus(): Promise<BrowserStatusReport> {
-    const version = await this.fetchVersionInfo();
-    if (!version) {
-      return {
-        connected: false,
-        cdpUrl: this.cdpUrl,
-        tabs: [],
-        budget: this.budget.snapshot(),
-        launchHint:
-          "未检测到购物专用 Chrome。请先运行 powershell -ExecutionPolicy Bypass -File scripts/launch-shopping-chrome.ps1 启动专用窗口并扫码登录淘宝/京东。",
-      };
+  /** Reuses a single persistent CDP connection to avoid ~500ms connect/teardown per call. */
+  private async ensureConnectedBrowser(): Promise<Browser> {
+    if (this.cachedBrowser && this.cachedBrowser.isConnected()) {
+      return this.cachedBrowser;
     }
-
-    return this.mutex.runExclusive(async () => {
-      let browser: Browser | null = null;
-      try {
-        browser = await chromium.connectOverCDP(this.cdpUrl, { timeout: 5000 });
-        const tabs: BrowserTabSummary[] = [];
-        let idx = 0;
-        for (const ctx of browser.contexts()) {
-          for (const page of ctx.pages()) {
-            const url = page.url();
-            let title = "";
-            try {
-              title = await page.title();
-            } catch {
-              title = "";
-            }
-            tabs.push({
-              index: idx++,
-              url,
-              title,
-              platform: guessPlatformFromUrl(url),
-            });
-          }
-        }
-        return {
-          connected: true,
-          cdpUrl: this.cdpUrl,
-          browserVersion: version.Browser,
-          tabs,
-          budget: this.budget.snapshot(),
-        };
-      } finally {
-        if (browser) {
-          await browser.close().catch(() => {});
-        }
-      }
-    });
-  }
-
-  async withBrowserContext<T>(
-    fn: (context: BrowserContext) => Promise<T>,
-  ): Promise<T> {
+    this.cachedBrowser = null;
     const version = await this.fetchVersionInfo();
     if (!version) {
       throw new Error(
         `Cannot connect to Shopping Chrome at ${this.cdpUrl}. Launch it first with: powershell -ExecutionPolicy Bypass -File scripts/launch-shopping-chrome.ps1`,
       );
     }
-
-    return this.mutex.runExclusive(async () => {
-      const browser = await chromium.connectOverCDP(this.cdpUrl, { timeout: 8000 });
-      try {
-        const context = browser.contexts()[0] ?? (await browser.newContext());
-        return await fn(context);
-      } finally {
-        // Disconnect CDP client cleanly without closing the user's Chrome process
-        await browser.close().catch(() => {});
+    this.cachedVersion = version.Browser;
+    const browser = await chromium.connectOverCDP(this.cdpUrl, { timeout: 6000 });
+    browser.on("disconnected", () => {
+      if (this.cachedBrowser === browser) {
+        this.cachedBrowser = null;
       }
     });
+    this.cachedBrowser = browser;
+    return browser;
+  }
+
+  async dispose(): Promise<void> {
+    const b = this.cachedBrowser;
+    this.cachedBrowser = null;
+    if (b) {
+      await b.close().catch(() => {});
+    }
+  }
+
+  async checkStatus(): Promise<BrowserStatusReport> {
+    return this.mutex.runExclusive(async () => {
+      let browser: Browser;
+      try {
+        browser = await this.ensureConnectedBrowser();
+      } catch {
+        return {
+          connected: false,
+          cdpUrl: this.cdpUrl,
+          tabs: [],
+          budget: this.budget.snapshot(),
+          launchHint:
+            "未检测到购物专用 Chrome。请先运行 powershell -ExecutionPolicy Bypass -File scripts/launch-shopping-chrome.ps1 启动专用窗口并扫码登录淘宝/京东。",
+        };
+      }
+
+      const tabs: BrowserTabSummary[] = [];
+      let idx = 0;
+      for (const ctx of browser.contexts()) {
+        for (const page of ctx.pages()) {
+          const url = page.url();
+          let title = "";
+          try {
+            title = await page.title();
+          } catch {
+            title = "";
+          }
+          tabs.push({
+            index: idx++,
+            url,
+            title,
+            platform: guessPlatformFromUrl(url),
+          });
+        }
+      }
+      return {
+        connected: true,
+        cdpUrl: this.cdpUrl,
+        browserVersion: this.cachedVersion,
+        tabs,
+        budget: this.budget.snapshot(),
+      };
+    });
+  }
+
+  async withBrowserContext<T>(
+    fn: (context: BrowserContext) => Promise<T>,
+  ): Promise<T> {
+    return this.mutex.runExclusive(async () => {
+      const browser = await this.ensureConnectedBrowser();
+      const context = browser.contexts()[0] ?? (await browser.newContext());
+      return await fn(context);
+    });
+  }
+
+  async openWorkingPage(
+    context: BrowserContext,
+    blockHeavyMedia = true,
+  ): Promise<Page> {
+    const page = await context.newPage();
+    if (blockHeavyMedia) {
+      // Abort heavy auto-playing videos and web fonts on temporary scraping tabs (never blocks images/scripts/XHR)
+      await page
+        .route("**/*", (route) => {
+          const type = route.request().resourceType();
+          if (type === "media" || type === "font") {
+            return route.abort();
+          }
+          return route.continue();
+        })
+        .catch(() => {});
+    }
+    return page;
   }
 
   async findOrOpenTab(
@@ -143,19 +186,40 @@ export class ShoppingCdpClient {
         return { page: existing, created: false };
       }
     }
-    const page = await context.newPage();
+    const page = await this.openWorkingPage(context, true);
     return { page, created: true };
   }
 
   async safeNavigateAndCheck(
     page: Page,
     url: string,
-    waitMs = 1500,
+    waitOrOpts: number | NavigateOptions = {},
   ): Promise<RiskWallDetection> {
     assertSafeNavigationUrl(url);
-    await humanDelay(450, 950);
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
-    await page.waitForTimeout(waitMs);
+    const opts: NavigateOptions =
+      typeof waitOrOpts === "number" ? { settleMs: waitOrOpts } : waitOrOpts;
+    const fastMode = opts.fastMode ?? true;
+
+    if (!fastMode) {
+      await humanDelay(450, 950);
+    } else {
+      await humanDelay(80, 180);
+    }
+
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 22000 });
+
+    if (opts.readySelector) {
+      await page
+        .waitForSelector(opts.readySelector, {
+          state: "attached",
+          timeout: opts.readyTimeoutMs ?? 3800,
+        })
+        .catch(() => {});
+      await page.waitForTimeout(opts.settleMs ?? 200);
+    } else {
+      await page.waitForTimeout(opts.settleMs ?? (fastMode ? 700 : 1500));
+    }
+
     const currentUrl = page.url();
     const title = await page.title().catch(() => "");
     const bodySnippet = await page
@@ -164,13 +228,17 @@ export class ShoppingCdpClient {
     return detectRiskWall(currentUrl, title, bodySnippet);
   }
 
-  async humanScroll(page: Page, steps = 4): Promise<void> {
+  async humanScroll(page: Page, steps = 2, fastMode = true): Promise<void> {
     for (let i = 0; i < steps; i++) {
-      const delta = 520 + Math.floor(Math.random() * 280);
+      const delta = 680 + Math.floor(Math.random() * 240);
       await page.mouse.wheel(0, delta).catch(async () => {
         await page.evaluate((dy) => window.scrollBy(0, dy), delta);
       });
-      await humanDelay(550, 1050);
+      if (fastMode) {
+        await humanDelay(180, 320);
+      } else {
+        await humanDelay(550, 1050);
+      }
     }
   }
 }

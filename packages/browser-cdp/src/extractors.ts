@@ -12,11 +12,24 @@ import {
   type WalletSnapshot,
 } from "@buylens/core";
 import type { ShoppingCdpClient } from "./cdp-client.js";
+import { TtlCache } from "./cache.js";
 import { detectRiskWall } from "./safety.js";
+
+const syncCache = new TtlCache<SyncAccountResult>(180_000, 8);
+const searchCache = new TtlCache<SearchFunnelResult>(300_000, 32);
+const inspectCache = new TtlCache<InspectItemResult>(300_000, 48);
+
+export function clearBrowserCaches(): void {
+  syncCache.invalidate();
+  searchCache.invalidate();
+  inspectCache.invalidate();
+}
 
 export interface SyncAccountResult {
   status: "OK" | "NEED_HUMAN";
   platform: Platform;
+  cached?: boolean;
+  elapsedMs?: number;
   humanActionRequired?: string;
   wallet?: WalletSnapshot;
   cartItems?: CheckoutItemInput[];
@@ -40,6 +53,8 @@ export interface SearchFunnelResult {
   status: "OK" | "NEED_HUMAN";
   platform: Platform;
   query: string;
+  cached?: boolean;
+  elapsedMs?: number;
   humanActionRequired?: string;
   totalScraped: number;
   filteredOutCount: number;
@@ -51,6 +66,8 @@ export interface InspectItemResult {
   status: "OK" | "NEED_HUMAN";
   platform: Platform;
   url: string;
+  cached?: boolean;
+  elapsedMs?: number;
   humanActionRequired?: string;
   title?: string;
   shopName?: string;
@@ -292,74 +309,77 @@ async function capturePageText(page: Page): Promise<string> {
 export async function syncAccountViaCdp(
   client: ShoppingCdpClient,
   platform: Platform,
+  options: { forceRefresh?: boolean; fastMode?: boolean } = {},
 ): Promise<SyncAccountResult> {
-  return client.withBrowserContext(async (context) => {
+  const startedAt = Date.now();
+  const normPlatform = platform === "tmall" ? "taobao" : platform;
+  if (!options.forceRefresh) {
+    const hit = syncCache.get(normPlatform);
+    if (hit) {
+      return {
+        ...hit.value,
+        cached: true,
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  const fastMode = options.fastMode ?? true;
+
+  const result = await client.withBrowserContext(async (context) => {
     const rawNotes: string[] = [];
 
-    if (platform === "taobao" || platform === "tmall") {
-      const { page, created } = await client.findOrOpenTab(
-        context,
-        /i\.taobao\.com\/my_itaobao\/coupon/i,
-      );
-      try {
-        const risk1 = await client.safeNavigateAndCheck(
-          page,
-          "https://i.taobao.com/my_itaobao/coupon",
-          2000,
-        );
-        if (risk1.blocked) {
-          return {
-            status: "NEED_HUMAN",
-            platform: "taobao",
-            humanActionRequired: risk1.reason,
-            rawNotes,
-          };
-        }
-        const couponTabText = await capturePageText(page);
-        // Fast switch to visible "红包" tab on i.taobao.com/my_itaobao/coupon (strict 2.5s timeout prevents 30s hangs)
-        let redPacketTabText = "";
-        try {
-          const hbTab = page.locator("text=红包").locator("visible=true").first();
-          if (await hbTab.isVisible({ timeout: 2000 }).catch(() => false)) {
-            await hbTab.click({ timeout: 2500 });
-            await page.waitForTimeout(1200);
-            const expandBtn = page.locator("text=展开全部").locator("visible=true").first();
-            if (await expandBtn.isVisible({ timeout: 800 }).catch(() => false)) {
-              await expandBtn.click({ timeout: 1500 }).catch(() => {});
-              await page.waitForTimeout(500);
-            }
-            redPacketTabText = await capturePageText(page);
-          }
-        } catch {
-          // Non-fatal if tab layout differs
-        }
-
-        const vouchers = [
-          ...parseVouchersFromText(redPacketTabText, "taobao"),
-          ...parseVouchersFromText(couponTabText, "taobao"),
-        ].filter((v, idx, arr) => arr.findIndex((x) => x.id === v.id) === idx);
-
-        // Also inspect cart for live campaign banner & real cart items
-        const cartTab = await client.findOrOpenTab(context, /cart\.taobao\.com/i);
-        let cartItems: CheckoutItemInput[] = [];
-        let campaignName: string | undefined;
-        let is88Vip = /88VIP/i.test(`${couponTabText}\n${redPacketTabText}`);
-
-        try {
-          const risk2 = await client.safeNavigateAndCheck(
-            cartTab.page,
-            "https://cart.taobao.com/cart.htm",
-            2200,
+    if (normPlatform === "taobao") {
+      // Parallelize independent read-only coupon wallet + cart sync!
+      const [couponRes, cartRes] = await Promise.all([
+        (async () => {
+          const { page, created } = await client.findOrOpenTab(
+            context,
+            /i\.taobao\.com\/my_itaobao\/coupon/i,
           );
-          if (risk2.blocked) {
-            rawNotes.push(`购物车触发验证，仅同步卡券包：${risk2.reason}`);
-          } else {
+          try {
+            const risk1 = await client.safeNavigateAndCheck(
+              page,
+              "https://i.taobao.com/my_itaobao/coupon",
+              { readySelector: "text=优惠券", readyTimeoutMs: 3500, settleMs: 250, fastMode },
+            );
+            if (risk1.blocked) {
+              return { blocked: true as const, reason: risk1.reason, couponText: "", redPacketText: "" };
+            }
+            const couponText = await capturePageText(page);
+            let redPacketText = "";
+            try {
+              const hbTab = page.locator("text=红包").locator("visible=true").first();
+              if (await hbTab.isVisible({ timeout: 1500 }).catch(() => false)) {
+                await hbTab.click({ timeout: 2000 });
+                await page.waitForTimeout(650);
+                const expandBtn = page.locator("text=展开全部").locator("visible=true").first();
+                if (await expandBtn.isVisible({ timeout: 500 }).catch(() => false)) {
+                  await expandBtn.click({ timeout: 1200 }).catch(() => {});
+                  await page.waitForTimeout(350);
+                }
+                redPacketText = await capturePageText(page);
+              }
+            } catch {
+              // Non-fatal
+            }
+            return { blocked: false as const, couponText, redPacketText };
+          } finally {
+            if (created) await page.close().catch(() => {});
+          }
+        })(),
+        (async () => {
+          const cartTab = await client.findOrOpenTab(context, /cart\.taobao\.com/i);
+          try {
+            const risk2 = await client.safeNavigateAndCheck(
+              cartTab.page,
+              "https://cart.taobao.com/cart.htm",
+              { readySelector: 'a[href*="item.htm"]', readyTimeoutMs: 3800, settleMs: 250, fastMode },
+            );
+            if (risk2.blocked) {
+              return { blocked: true as const, reason: risk2.reason, cartText: "", extractedCart: [] as Array<{ title: string; href: string; sku: string; observedPrice: string; listedPrice: string; tags: string[] }> };
+            }
             const cartText = await capturePageText(cartTab.page);
-            if (/88VIP/i.test(cartText)) is88Vip = true;
-            const campMatch = cartText.match(/(双旦礼遇季|年货节|618|双11|38焕新周|秋冬新势力周)/);
-            campaignName = campMatch?.[1];
-
-            // Extract deduplicated cart items anchored on unique item.htm links (handles spaced decimals like "￥ 346 . 05")
             const extractedCart = await cartTab.page
               .evaluate(() => {
                 const links = Array.from(
@@ -438,252 +458,185 @@ export async function syncAccountViaCdp(
                 return items;
               })
               .catch(() => []);
-
-            cartItems = extractedCart.map((c, idx) => {
-              const listedCents = yuanToCents(c.listedPrice);
-              const obsCents = yuanToCents(c.observedPrice);
-              return {
-                id: `tb_cart_${idx + 1}`,
-                title: c.title,
-                platform: "tmall" as const,
-                shopName: "淘宝/天猫店铺",
-                sku: c.sku || undefined,
-                qty: 1,
-                listedPriceCents: Math.max(listedCents, obsCents),
-                storeDiscountCents: Math.max(0, listedCents - obsCents),
-                officialInstantOffCents: 0,
-                storeCouponCents: 0,
-                storeCouponMinSpendCents: 0,
-                memberDiscountEligible: c.tags.includes("88VIP"),
-                cashSubsidyCents: 0,
-                coinDiscountCents: 0,
-                voucherEligible: c.tags.includes("消费券"),
-                voucherScope: "physical" as const,
-                crossStoreEligible: false,
-                shippingCents: 0,
-                observedTotalCents: obsCents,
-                returnUncertain: false,
-                isFiller: false,
-              };
-            });
+            return { blocked: false as const, cartText, extractedCart };
+          } finally {
+            if (cartTab.created) await cartTab.page.close().catch(() => {});
           }
-        } finally {
-          if (cartTab.created) {
-            await cartTab.page.close().catch(() => {});
-          }
-        }
+        })(),
+      ]);
 
-        const wallet = WalletSnapshotSchema.parse({
-          platform: "taobao",
-          campaignName,
-          membership: is88Vip ? "88vip" : "none",
-          memberDiscountRate: is88Vip ? 0.95 : 1,
-          hasReturnFreight: is88Vip,
-          vouchers,
-          crossStorePromos: [],
-          notes: rawNotes,
-          syncedAt: new Date().toISOString(),
-        });
-
+      if (couponRes.blocked) {
         return {
-          status: "OK",
-          platform: "taobao",
-          wallet,
-          cartItems,
-          rawNotes: [
-            ...rawNotes,
-            `解析到 ${vouchers.length} 张可用券，${cartItems.length} 件购物车商品。`,
-          ],
-        };
-      } finally {
-        if (created) {
-          await page.close().catch(() => {});
-        }
-      }
-    }
-
-    // JD account sync: inspect home.jd.com (PLUS status + 京豆) & quan.jd.com (vouchers)
-    let isPlus = false;
-    let coinBalanceCents = 0;
-
-    const homeTab = await client.findOrOpenTab(context, /home\.jd\.com/i);
-    try {
-      const riskHome = await client.safeNavigateAndCheck(
-        homeTab.page,
-        "https://home.jd.com/",
-        2000,
-      );
-      if (riskHome.blocked) {
-        return {
-          status: "NEED_HUMAN",
-          platform: "jd",
-          humanActionRequired: riskHome.reason,
+          status: "NEED_HUMAN" as const,
+          platform: "taobao" as const,
+          humanActionRequired: couponRes.reason,
           rawNotes,
         };
       }
-      const homeText = await capturePageText(homeTab.page);
-      if (/PLUS会员|PLUS到手价|尊贵会员身份/.test(homeText)) {
-        isPlus = true;
-      }
-      // 1000 京豆 = ¥1 = 100 cents => 10 京豆 = 1 cent
-      const beanMatch = homeText.match(/(\d{1,7})\s*(?:\r?\n\s*赚更多\s*)?\r?\n\s*京豆/);
-      if (beanMatch?.[1]) {
-        const beans = Number(beanMatch[1]);
-        if (Number.isFinite(beans) && beans > 0) {
-          coinBalanceCents = Math.floor(beans / 10);
-          rawNotes.push(`京豆余额 ${beans}（约可抵 ¥${(coinBalanceCents / 100).toFixed(2)}）`);
-        }
-      }
-    } finally {
-      if (homeTab.created) {
-        await homeTab.page.close().catch(() => {});
-      }
-    }
 
-    const { page, created } = await client.findOrOpenTab(context, /quan\.jd\.com/i);
-    try {
-      const risk = await client.safeNavigateAndCheck(
-        page,
-        "https://quan.jd.com/user_quan.action",
-        2000,
+      const vouchers = [
+        ...parseVouchersFromText(couponRes.redPacketText, "taobao"),
+        ...parseVouchersFromText(couponRes.couponText, "taobao"),
+      ].filter((v, idx, arr) => arr.findIndex((x) => x.id === v.id) === idx);
+
+      if (cartRes.blocked) {
+        rawNotes.push(`购物车触发验证，仅同步卡券包：${cartRes.reason}`);
+      }
+
+      const is88Vip = /88VIP/i.test(
+        `${couponRes.couponText}\n${couponRes.redPacketText}\n${cartRes.cartText}`,
       );
-      if (risk.blocked) {
+      const campMatch = cartRes.cartText.match(
+        /(双旦礼遇季|年货节|618|双11|38焕新周|秋冬新势力周)/,
+      );
+      const campaignName = campMatch?.[1];
+
+      const cartItems: CheckoutItemInput[] = cartRes.extractedCart.map((c, idx) => {
+        const listedCents = yuanToCents(c.listedPrice);
+        const obsCents = yuanToCents(c.observedPrice);
         return {
-          status: "NEED_HUMAN",
-          platform: "jd",
-          humanActionRequired: risk.reason,
-          rawNotes,
+          id: `tb_cart_${idx + 1}`,
+          title: c.title,
+          platform: "tmall" as const,
+          shopName: "淘宝/天猫店铺",
+          sku: c.sku || undefined,
+          qty: 1,
+          listedPriceCents: Math.max(listedCents, obsCents),
+          storeDiscountCents: Math.max(0, listedCents - obsCents),
+          officialInstantOffCents: 0,
+          storeCouponCents: 0,
+          storeCouponMinSpendCents: 0,
+          memberDiscountEligible: c.tags.includes("88VIP"),
+          cashSubsidyCents: 0,
+          coinDiscountCents: 0,
+          voucherEligible: c.tags.includes("消费券"),
+          voucherScope: "physical" as const,
+          crossStoreEligible: false,
+          shippingCents: 0,
+          observedTotalCents: obsCents,
+          returnUncertain: false,
+          isFiller: false,
         };
-      }
-      const text = await capturePageText(page);
-      const vouchers = parseJdVouchersFromText(text);
-
-      // Also extract live JD cart items
-      let jdCartItems: CheckoutItemInput[] = [];
-      const jdCartTab = await client.findOrOpenTab(context, /cart\.jd\.com/i);
-      try {
-        const riskCart = await client.safeNavigateAndCheck(
-          jdCartTab.page,
-          "https://cart.jd.com/cart_index",
-          2000,
-        );
-        if (!riskCart.blocked) {
-          const rawJdCart = await jdCartTab.page
-            .evaluate(() => {
-              const items: Array<{
-                title: string;
-                shopName: string;
-                obsPrice: string;
-                listedPrice: string;
-                tags: string[];
-              }> = [];
-              const blocks = Array.from(
-                document.querySelectorAll('[class*="goods"], [class*="item-single"], .item-item'),
-              ) as HTMLElement[];
-              const seenTitles = new Set<string>();
-              for (const el of blocks) {
-                const txt = (el.innerText || "").trim();
-                if (txt.length < 25 || txt.length > 700) continue;
-                if (/商品已下架|商品补货中|猜你喜欢/.test(txt)) continue;
-                const prices = Array.from(
-                  txt.matchAll(/[¥￥]\s*(\d+(?:\s*\.\s*\d{1,2})?)/g),
-                )
-                  .map((m) => (m[1] || "0").replace(/\s+/g, ""))
-                  .filter((p) => Number(p) > 0);
-                if (prices.length === 0) continue;
-                const lines = txt
-                  .split(/\r?\n/)
-                  .map((l) => l.trim())
-                  .filter(Boolean);
-                const title =
-                  lines.find(
-                    (l) =>
-                      l.length >= 10 &&
-                      !/^[¥￥\d.\s]+$/.test(l) &&
-                      !/已享|7天价保|移入收藏|删除|获取AI搭配|可选择增值服务/.test(l),
-                  ) || "";
-                if (!title || seenTitles.has(title)) continue;
-                seenTitles.add(title);
-                const shop =
-                  lines.find((l) => /旗舰店|自营|专营店|专卖店/.test(l) && l !== title) ||
-                  "京东店铺";
-                const tags: string[] = [];
-                if (/PLUS/.test(txt)) tags.push("PLUS");
-                if (/自营/.test(txt)) tags.push("京东自营");
-                if (/满\d+/.test(txt)) tags.push("满减");
-                items.push({
-                  title: title.slice(0, 120),
-                  shopName: shop.slice(0, 60),
-                  obsPrice: prices[0]!,
-                  listedPrice: prices.length > 1 ? prices[1]! : prices[0]!,
-                  tags,
-                });
-                if (items.length >= 15) break;
-              }
-              return items;
-            })
-            .catch(() => []);
-
-          jdCartItems = rawJdCart.map((c, idx) => {
-            const listedCents = yuanToCents(c.listedPrice);
-            const obsCents = yuanToCents(c.obsPrice);
-            return {
-              id: `jd_cart_${idx + 1}`,
-              title: c.title,
-              platform: "jd" as const,
-              shopName: c.shopName,
-              qty: 1,
-              listedPriceCents: Math.max(listedCents, obsCents),
-              storeDiscountCents: Math.max(0, listedCents - obsCents),
-              officialInstantOffCents: 0,
-              storeCouponCents: 0,
-              storeCouponMinSpendCents: 0,
-              memberDiscountEligible: isPlus && (c.tags.includes("PLUS") || c.tags.includes("京东自营")),
-              cashSubsidyCents: 0,
-              coinDiscountCents: 0,
-              voucherEligible: true,
-              voucherScope: "physical" as const,
-              crossStoreEligible: c.tags.includes("满减"),
-              shippingCents: 0,
-              observedTotalCents: obsCents,
-              returnUncertain: false,
-              isFiller: false,
-            };
-          });
-        }
-      } finally {
-        if (jdCartTab.created) {
-          await jdCartTab.page.close().catch(() => {});
-        }
-      }
+      });
 
       const wallet = WalletSnapshotSchema.parse({
-        platform: "jd",
-        membership: isPlus ? "jd_plus" : "none",
-        memberDiscountRate: isPlus ? 0.95 : 1,
-        hasReturnFreight: isPlus,
-        coinBalanceCents,
+        platform: "taobao",
+        campaignName,
+        membership: is88Vip ? "88vip" : "none",
+        memberDiscountRate: is88Vip ? 0.95 : 1,
+        hasReturnFreight: is88Vip,
         vouchers,
         crossStorePromos: [],
         notes: rawNotes,
         syncedAt: new Date().toISOString(),
       });
+
       return {
-        status: "OK",
-        platform: "jd",
+        status: "OK" as const,
+        platform: "taobao" as const,
         wallet,
-        cartItems: jdCartItems,
+        cartItems,
         rawNotes: [
           ...rawNotes,
-          `京东同步完成：PLUS=${isPlus ? "已开通" : "未开通"}，解析到 ${vouchers.length} 类可用东券，${jdCartItems.length} 件购物车商品。`,
+          `解析到 ${vouchers.length} 张可用券，${cartItems.length} 件购物车商品。`,
         ],
       };
-    } finally {
-      if (created) {
-        await page.close().catch(() => {});
+    }
+
+    // JD account sync: parallelize home + quan (cart sequentially if needed to be gentle on JD rate limits)
+    const [homeRes, quanRes] = await Promise.all([
+      (async () => {
+        const homeTab = await client.findOrOpenTab(context, /home\.jd\.com/i);
+        try {
+          const riskHome = await client.safeNavigateAndCheck(
+            homeTab.page,
+            "https://home.jd.com/",
+            { readySelector: "text=京豆", readyTimeoutMs: 3500, settleMs: 200, fastMode },
+          );
+          if (riskHome.blocked) return { blocked: true as const, reason: riskHome.reason, text: "" };
+          return { blocked: false as const, text: await capturePageText(homeTab.page) };
+        } finally {
+          if (homeTab.created) await homeTab.page.close().catch(() => {});
+        }
+      })(),
+      (async () => {
+        const { page, created } = await client.findOrOpenTab(context, /quan\.jd\.com/i);
+        try {
+          const risk = await client.safeNavigateAndCheck(
+            page,
+            "https://quan.jd.com/user_quan.action",
+            { readySelector: "text=立即使用", readyTimeoutMs: 3500, settleMs: 200, fastMode },
+          );
+          if (risk.blocked) return { blocked: true as const, reason: risk.reason, text: "" };
+          return { blocked: false as const, text: await capturePageText(page) };
+        } finally {
+          if (created) await page.close().catch(() => {});
+        }
+      })(),
+    ]);
+
+    if (homeRes.blocked) {
+      return {
+        status: "NEED_HUMAN" as const,
+        platform: "jd" as const,
+        humanActionRequired: homeRes.reason,
+        rawNotes,
+      };
+    }
+    if (quanRes.blocked) {
+      return {
+        status: "NEED_HUMAN" as const,
+        platform: "jd" as const,
+        humanActionRequired: quanRes.reason,
+        rawNotes,
+      };
+    }
+
+    const isPlus = /PLUS会员|PLUS到手价|尊贵会员身份/.test(homeRes.text);
+    let coinBalanceCents = 0;
+    const beanMatch = homeRes.text.match(/(\d{1,7})\s*(?:\r?\n\s*赚更多\s*)?\r?\n\s*京豆/);
+    if (beanMatch?.[1]) {
+      const beans = Number(beanMatch[1]);
+      if (Number.isFinite(beans) && beans > 0) {
+        coinBalanceCents = Math.floor(beans / 10);
+        rawNotes.push(`京豆余额 ${beans}（约可抵 ¥${(coinBalanceCents / 100).toFixed(2)}）`);
       }
     }
+
+    const vouchers = parseJdVouchersFromText(quanRes.text);
+
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "jd",
+      membership: isPlus ? "jd_plus" : "none",
+      memberDiscountRate: isPlus ? 0.95 : 1,
+      hasReturnFreight: isPlus,
+      coinBalanceCents,
+      vouchers,
+      crossStorePromos: [],
+      notes: rawNotes,
+      syncedAt: new Date().toISOString(),
+    });
+    return {
+      status: "OK" as const,
+      platform: "jd" as const,
+      wallet,
+      cartItems: [],
+      rawNotes: [
+        ...rawNotes,
+        `京东同步完成：PLUS=${isPlus ? "已开通" : "未开通"}，解析到 ${vouchers.length} 类可用东券。`,
+      ],
+    };
   });
+
+  const finalRes: SyncAccountResult = {
+    ...result,
+    cached: false,
+    elapsedMs: Date.now() - startedAt,
+  };
+  if (finalRes.status === "OK") {
+    syncCache.set(normPlatform, finalRes);
+  }
+  return finalRes;
 }
 
 export interface SearchFunnelParams {
@@ -694,26 +647,60 @@ export interface SearchFunnelParams {
   bannedKeywords?: string[];
   minTrustTier?: TrustTier;
   maxResults?: number;
+  forceRefresh?: boolean;
+  fastMode?: boolean;
 }
 
 export async function searchFunnelViaCdp(
   client: ShoppingCdpClient,
   params: SearchFunnelParams,
 ): Promise<SearchFunnelResult> {
+  const startedAt = Date.now();
+  const cacheKey = JSON.stringify({
+    p: params.platform,
+    q: params.query.trim(),
+    min: params.minPriceCents,
+    max: params.maxPriceCents,
+    ban: params.bannedKeywords,
+    tier: params.minTrustTier,
+    lim: params.maxResults,
+  });
+
+  if (!params.forceRefresh) {
+    const hit = searchCache.get(cacheKey);
+    if (hit) {
+      return {
+        ...hit.value,
+        cached: true,
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+  }
+
   client.budget.consumeSearch();
+  const fastMode = params.fastMode ?? true;
 
   const searchUrl =
     params.platform === "jd"
       ? `https://search.jd.com/Search?keyword=${encodeURIComponent(params.query)}&enc=utf-8`
       : `https://s.taobao.com/search?q=${encodeURIComponent(params.query)}${params.platform === "tmall" ? "&tab=mall" : ""}`;
 
-  return client.withBrowserContext(async (context) => {
-    const page = await context.newPage();
+  const result = await client.withBrowserContext(async (context) => {
+    const page = await client.openWorkingPage(context, true);
     try {
-      const risk = await client.safeNavigateAndCheck(page, searchUrl, 2400);
+      const readySelector =
+        params.platform === "jd"
+          ? "[data-sku]"
+          : '[class*="doubleCardWrapper"], [class*="doubleCard--"]';
+      const risk = await client.safeNavigateAndCheck(page, searchUrl, {
+        readySelector,
+        readyTimeoutMs: 4200,
+        settleMs: fastMode ? 180 : 600,
+        fastMode,
+      });
       if (risk.blocked) {
         return {
-          status: "NEED_HUMAN",
+          status: "NEED_HUMAN" as const,
           platform: params.platform,
           query: params.query,
           humanActionRequired: risk.reason,
@@ -724,7 +711,7 @@ export async function searchFunnelViaCdp(
         };
       }
 
-      await client.humanScroll(page, 2);
+      await client.humanScroll(page, fastMode ? 1 : 2, fastMode);
 
       const rawCards = await page
         .evaluate((plat) => {
@@ -962,7 +949,7 @@ export async function searchFunnelViaCdp(
       }));
 
       return {
-        status: "OK",
+        status: "OK" as const,
         platform: params.platform,
         query: params.query,
         totalScraped: rawCards.length,
@@ -974,6 +961,16 @@ export async function searchFunnelViaCdp(
       await page.close().catch(() => {});
     }
   });
+
+  const finalRes: SearchFunnelResult = {
+    ...result,
+    cached: false,
+    elapsedMs: Date.now() - startedAt,
+  };
+  if (finalRes.status === "OK" && finalRes.totalScraped > 0) {
+    searchCache.set(cacheKey, finalRes);
+  }
+  return finalRes;
 }
 
 export interface InspectItemParams {
@@ -981,13 +978,29 @@ export interface InspectItemParams {
   itemId?: string;
   evidenceRootDir: string;
   captureScreenshot?: boolean;
+  forceRefresh?: boolean;
+  fastMode?: boolean;
 }
 
 export async function inspectItemViaCdp(
   client: ShoppingCdpClient,
   params: InspectItemParams,
 ): Promise<InspectItemResult> {
+  const startedAt = Date.now();
+  const cacheKey = `${params.url}|shot=${params.captureScreenshot !== false}`;
+  if (!params.forceRefresh) {
+    const hit = inspectCache.get(cacheKey);
+    if (hit) {
+      return {
+        ...hit.value,
+        cached: true,
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+  }
+
   client.budget.consumeDetailPage();
+  const fastMode = params.fastMode ?? true;
 
   const platform: Platform = /tmall\./i.test(params.url)
     ? "tmall"
@@ -997,21 +1010,40 @@ export async function inspectItemViaCdp(
         ? "jd"
         : "other";
 
-  return client.withBrowserContext(async (context) => {
-    const page = await context.newPage();
+  const result = await client.withBrowserContext(async (context) => {
+    const page = await client.openWorkingPage(context, true);
     try {
-      const risk = await client.safeNavigateAndCheck(page, params.url, 2200);
+      const readySelector =
+        platform === "jd"
+          ? ".p-price, .sku-name"
+          : '[class*="highlightPrice"], h1';
+      const risk = await client.safeNavigateAndCheck(page, params.url, {
+        readySelector,
+        readyTimeoutMs: 4200,
+        settleMs: fastMode ? 200 : 700,
+        fastMode,
+      });
       if (risk.blocked) {
         return {
-          status: "NEED_HUMAN",
+          status: "NEED_HUMAN" as const,
           platform,
           url: params.url,
           humanActionRequired: risk.reason,
         };
       }
 
-      // Slowly scroll to trigger lazy-loaded detail & size/composition images
-      await client.humanScroll(page, 4);
+      // Scroll deep enough to hydrate Tmall/JD lazy-loaded 参数信息 & 尺码信息 blocks cleanly
+      if (fastMode) {
+        await page.evaluate(() => window.scrollTo(0, 1400)).catch(() => {});
+        await page.waitForTimeout(220);
+        await page.evaluate(() => window.scrollTo(0, 2600)).catch(() => {});
+        await page
+          .waitForSelector("text=参数信息", { state: "attached", timeout: 1200 })
+          .catch(() => {});
+        await page.waitForTimeout(220);
+      } else {
+        await client.humanScroll(page, 4, false);
+      }
 
       const postScrollText = await capturePageText(page);
       const postRisk = detectRiskWall(
@@ -1021,7 +1053,7 @@ export async function inspectItemViaCdp(
       );
       if (postRisk.blocked) {
         return {
-          status: "NEED_HUMAN",
+          status: "NEED_HUMAN" as const,
           platform,
           url: params.url,
           humanActionRequired: postRisk.reason,
@@ -1274,7 +1306,7 @@ export async function inspectItemViaCdp(
       );
 
       return {
-        status: "OK",
+        status: "OK" as const,
         platform,
         url: params.url,
         title: extracted.title,
@@ -1299,4 +1331,14 @@ export async function inspectItemViaCdp(
       await page.close().catch(() => {});
     }
   });
+
+  const finalRes: InspectItemResult = {
+    ...result,
+    cached: false,
+    elapsedMs: Date.now() - startedAt,
+  };
+  if (finalRes.status === "OK") {
+    inspectCache.set(cacheKey, finalRes);
+  }
+  return finalRes;
 }

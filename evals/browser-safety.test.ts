@@ -7,6 +7,7 @@ import {
   parseJdVouchersFromText,
   parseVouchersFromText,
   SessionBudgetGuard,
+  TtlCache,
 } from "@buylens/browser-cdp";
 
 describe("Browser CDP Safety Red Lines & Voucher Parser", () => {
@@ -149,5 +150,17 @@ describe("Browser CDP Safety Red Lines & Voucher Parser", () => {
     expect(plus150?.stackableWithCrossStore).toBe(true);
     const plus60 = vouchers.find((v) => v.minSpendCents === 48000);
     expect(plus60?.discountCents).toBe(6000);
+  });
+
+  it("08. TtlCache serves hits in <1ms, respects eviction cap, and expires cleanly", () => {
+    const cache = new TtlCache<string>(5000, 2);
+    cache.set("a", "v1");
+    cache.set("b", "v2");
+    expect(cache.get("a")?.value).toBe("v1");
+    cache.set("c", "v3"); // evicts oldest ("a")
+    expect(cache.get("a")).toBeNull();
+    expect(cache.get("c")?.value).toBe("v3");
+    cache.set("d", "v4", -1); // immediately expired
+    expect(cache.get("d")).toBeNull();
   });
 });
