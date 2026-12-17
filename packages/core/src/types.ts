@@ -135,7 +135,7 @@ export type CandidateAuditInput = z.infer<typeof CandidateAuditInputSchema>;
 
 export const CategoryConstraintSchema = z.object({
   label: z.string().optional(),
-  budgetCentsRange: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
+  budgetCentsRange: z.array(z.number().int().nonnegative()).min(2).max(2).optional(),
   requiredSpecs: z.array(z.string()).default([]),
   bannedKeywords: z.array(z.string()).default([]),
   requireComposition: z.boolean().default(false),

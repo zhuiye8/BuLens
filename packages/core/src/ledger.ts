@@ -2,8 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { CandidateAuditResult } from "./audit.js";
-import type { CandidateAuditInput, Platform, WalletSnapshot } from "./types.js";
-import { WalletSnapshotSchema } from "./types.js";
+import type {
+  CandidateAuditInput,
+  CheckoutItemInput,
+  Platform,
+  WalletSnapshot,
+} from "./types.js";
+import { CheckoutItemInputSchema, WalletSnapshotSchema } from "./types.js";
 
 export interface LedgerCandidateRecord {
   id: string;
@@ -30,6 +35,9 @@ export class ShoppingLedger {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
+    if (dbPath !== ":memory:") {
+      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;");
+    }
     this.initSchema();
   }
 
@@ -38,6 +46,12 @@ export class ShoppingLedger {
       CREATE TABLE IF NOT EXISTS wallet_snapshots (
         platform TEXT PRIMARY KEY,
         payload_json TEXT NOT NULL,
+        synced_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS cart_snapshots (
+        platform TEXT PRIMARY KEY,
+        items_json TEXT NOT NULL,
         synced_at TEXT NOT NULL
       );
 
@@ -61,6 +75,28 @@ export class ShoppingLedger {
       CREATE INDEX IF NOT EXISTS idx_candidates_group
         ON candidates (compare_group, score DESC, net_price_cents ASC);
     `);
+  }
+
+  saveCartSnapshot(platform: Platform, items: CheckoutItemInput[]): CheckoutItemInput[] {
+    const validated = items.map((it) => CheckoutItemInputSchema.parse(it));
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(`
+      INSERT INTO cart_snapshots (platform, items_json, synced_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(platform) DO UPDATE SET
+        items_json = excluded.items_json,
+        synced_at = excluded.synced_at
+    `);
+    stmt.run(platform, JSON.stringify(validated), now);
+    return validated;
+  }
+
+  getLatestCart(platform: Platform): CheckoutItemInput[] {
+    const stmt = this.db.prepare(`SELECT items_json FROM cart_snapshots WHERE platform = ?`);
+    const row = stmt.get(platform) as { items_json: string } | undefined;
+    if (!row) return [];
+    const parsed = JSON.parse(row.items_json) as unknown[];
+    return parsed.map((it) => CheckoutItemInputSchema.parse(it));
   }
 
   saveWalletSnapshot(snapshot: WalletSnapshot): WalletSnapshot {

@@ -167,8 +167,13 @@ server.registerTool(
   async ({ platform }) => {
     try {
       const res = await syncAccountViaCdp(cdp, platform);
-      if (res.status === "OK" && res.wallet) {
-        ledger.saveWalletSnapshot(res.wallet);
+      if (res.status === "OK") {
+        if (res.wallet) {
+          ledger.saveWalletSnapshot(res.wallet);
+        }
+        if (res.cartItems && res.cartItems.length > 0) {
+          ledger.saveCartSnapshot(platform === "tmall" ? "taobao" : platform, res.cartItems);
+        }
       }
       return jsonResult(res as unknown as Record<string, unknown>);
     } catch (err) {
@@ -474,29 +479,34 @@ server.registerTool(
   },
 );
 
-// App-only helper 1: load workbench groups/candidates/wallets (hidden from LLM -> 0 prompt tokens)
+// App-only helper 1: load workbench groups/candidates/wallets/saved-cart (hidden from LLM -> 0 prompt tokens)
 server.registerTool(
   "app_workbench_state",
   {
     title: "Workbench State",
-    description: "App-only tool to load compare groups, candidates, and wallets.",
+    description: "App-only tool to load compare groups, candidates, wallets, and latest synced cart items.",
     inputSchema: {
       compareGroup: z.string().optional(),
+      walletPlatform: PlatformSchema.optional(),
     },
     _meta: {
       ui: { visibility: ["app"] },
     },
   },
-  async ({ compareGroup }) => {
+  async ({ compareGroup, walletPlatform }) => {
     const groups = ledger.listAllGroups();
     const wallets = ledger.listWallets();
     const selected = compareGroup || groups[0]?.compareGroup;
+    const plat = walletPlatform || wallets[0]?.platform || "taobao";
+    const savedCart = ledger.getLatestCart(plat).slice(0, 10);
     return jsonResult(
       {
         groups,
         wallets,
         compareGroup: selected,
         candidates: selected ? formatGroupCandidates(selected) : [],
+        walletPlatform: plat,
+        savedCartItems: savedCart,
       },
       false,
       true,

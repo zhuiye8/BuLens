@@ -61,6 +61,38 @@ const PREMIUM_FIBERS: Array<{ claimRegex: RegExp; fiberRegex: RegExp; label: str
   { claimRegex: /亚麻/, fiberRegex: /亚麻/, label: "亚麻" },
 ];
 
+const METRIC_KEY_ALIASES: Record<string, string> = {
+  衣长: "length_cm",
+  裤长: "length_cm",
+  总长: "length_cm",
+  裤脚: "leg_opening_cm",
+  裤脚宽: "leg_opening_cm",
+  脚口: "leg_opening_cm",
+  脚口宽: "leg_opening_cm",
+  大腿围: "thigh_width_cm",
+  平铺大腿围: "thigh_width_cm",
+  克重: "gsm",
+  面料克重: "gsm",
+  高度: "height_cm",
+  增高高度: "height_cm",
+  鞋垫高度: "height_cm",
+  全掌: "full_length",
+  材质: "material",
+};
+
+function normalizeRecordKeys<T>(
+  record?: Record<string, T>,
+): Record<string, T> | undefined {
+  if (!record) return undefined;
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(record)) {
+    const trimmed = k.trim();
+    const canonical = METRIC_KEY_ALIASES[trimmed] ?? trimmed;
+    out[canonical] = v;
+  }
+  return out;
+}
+
 export function auditCandidate(
   input: CandidateAuditInput,
   profile: ShoppingProfile,
@@ -68,6 +100,9 @@ export function auditCandidate(
   const flags: AuditFlag[] = [];
   const missingFields: string[] = [];
   const followUpQuestions: string[] = [];
+
+  const normMeasurements = normalizeRecordKeys(input.flatMeasurements);
+  const normSpecs = normalizeRecordKeys(input.specs);
 
   const { tier: trustTier, reason: trustReason } = classifyStoreTrust(
     input.shopName,
@@ -107,10 +142,18 @@ export function auditCandidate(
   }
 
   const rule = profile.categoryRules[input.category];
+  if (!rule) {
+    flags.push({
+      code: "UNKNOWN_CATEGORY_RULE",
+      severity: "warn",
+      message: `档案中未配置品类「${input.category}」的专属硬约束，当前仅完成店铺信任与基础核验（Fail-Closed 封顶 WARN）。`,
+    });
+  }
 
   // Budget check
-  if (rule?.budgetCentsRange) {
-    const [minB, maxB] = rule.budgetCentsRange;
+  if (rule?.budgetCentsRange && rule.budgetCentsRange.length >= 2) {
+    const minB = rule.budgetCentsRange[0]!;
+    const maxB = rule.budgetCentsRange[1]!;
     if (input.netPriceCents > maxB) {
       flags.push({
         code: "OVER_BUDGET",
@@ -128,7 +171,7 @@ export function auditCandidate(
 
   // Banned keywords check
   if (rule?.bannedKeywords?.length) {
-    const haystack = `${input.title} ${input.sku ?? ""} ${JSON.stringify(input.specs ?? {})}`;
+    const haystack = `${input.title} ${input.sku ?? ""} ${JSON.stringify(normSpecs ?? {})}`;
     for (const kw of rule.bannedKeywords) {
       if (kw && haystack.includes(kw)) {
         flags.push({
@@ -151,6 +194,15 @@ export function auditCandidate(
         message: "缺少真实成分百分比（Fail-Closed：未见成分表前不可判定 PASS）。",
       });
     } else {
+      const compSum = input.composition.reduce((acc, e) => acc + e.percent, 0);
+      if (compSum < 95 || compSum > 105) {
+        flags.push({
+          code: "INVALID_COMPOSITION_SUM",
+          severity: "warn",
+          message: `成分百分比总和为 ${compSum.toFixed(1)}%（偏离 100%），疑似识别残缺，请核对水洗标原图。`,
+        });
+      }
+
       for (const pf of PREMIUM_FIBERS) {
         if (pf.claimRegex.test(input.title)) {
           const pct = input.composition
@@ -215,7 +267,7 @@ export function auditCandidate(
   // Required specs check
   if (rule?.requiredSpecs?.length) {
     for (const specKey of rule.requiredSpecs) {
-      const val = input.specs?.[specKey] ?? input.flatMeasurements?.[specKey];
+      const val = normSpecs?.[specKey] ?? normMeasurements?.[specKey];
       if (val === undefined || val === "") {
         missingFields.push(specKey);
         followUpQuestions.push(`请核实规格字段「${specKey}」。`);
@@ -224,7 +276,7 @@ export function auditCandidate(
   }
 
   // Size chart & numeric range validation
-  if (rule?.requireSizeChart && !input.hasSizeChartEvidence && !input.flatMeasurements) {
+  if (rule?.requireSizeChart && !input.hasSizeChartEvidence && !normMeasurements) {
     missingFields.push("size_chart");
     followUpQuestions.push("请补齐尺码表（衣长/裤长/大腿围/裤脚宽等平铺数据）。");
     flags.push({
@@ -236,7 +288,7 @@ export function auditCandidate(
 
   if (rule?.numericRanges) {
     for (const [metric, bounds] of Object.entries(rule.numericRanges)) {
-      const rawVal = input.flatMeasurements?.[metric] ?? input.specs?.[metric];
+      const rawVal = normMeasurements?.[metric] ?? normSpecs?.[metric];
       const val = typeof rawVal === "number" ? rawVal : undefined;
       if (val === undefined) {
         if (!missingFields.includes(metric)) {

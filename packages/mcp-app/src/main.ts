@@ -83,6 +83,17 @@ function ingestPayload(payload: Record<string, any> | undefined): void {
   if (Array.isArray(payload.wallets)) {
     state.wallets = payload.wallets;
   }
+  if (
+    state.checkoutItems.length === 0 &&
+    Array.isArray(payload.savedCartItems) &&
+    payload.savedCartItems.length > 0
+  ) {
+    state.checkoutItems = payload.savedCartItems;
+    state.checkedItemIds = new Set(
+      payload.savedCartItems.slice(0, 3).map((x: any) => String(x.id)),
+    );
+    if (payload.walletPlatform) state.walletPlatform = String(payload.walletPlatform);
+  }
   if (Array.isArray(payload.candidates)) {
     state.candidates = payload.candidates;
     if (payload.compareGroup) state.selectedGroup = String(payload.compareGroup);
@@ -241,6 +252,13 @@ function renderCheckoutTab(): string {
       ? `
       <div class="controls">
         <label class="toggle-label">
+          平台钱包：
+          <select id="select-wallet" class="btn">
+            <option value="taobao" ${state.walletPlatform === "taobao" || state.walletPlatform === "tmall" ? "selected" : ""}>淘宝/天猫 (88VIP)</option>
+            <option value="jd" ${state.walletPlatform === "jd" ? "selected" : ""}>京东 (JD PLUS)</option>
+          </select>
+        </label>
+        <label class="toggle-label">
           <input type="checkbox" id="toggle-split" ${state.allowSplitOrders ? "checked" : ""} />
           允许智能多单拆单
         </label>
@@ -251,7 +269,6 @@ function renderCheckoutTab(): string {
             <option value="after_cash_subsidy" ${state.thresholdMode === "after_cash_subsidy" ? "selected" : ""}>扣礼金后算门槛（保守）</option>
           </select>
         </label>
-        <span class="meta">当前钱包：<strong>${esc(state.walletPlatform.toUpperCase())}</strong></span>
       </div>
       <div class="item-picker">
         <div class="meta"><strong>勾选参与试算的商品（0 Token 毫秒重算）：</strong></div>
@@ -322,7 +339,10 @@ function renderCheckoutTab(): string {
         .map(
           (a: any) => `
           <tr>
-            <td>${esc(a.title)}</td>
+            <td>
+              <div>${esc(a.title)}</div>
+              ${a.returnSim?.note ? `<div class="meta" style="font-size:11px;margin-top:2px;">退货预估：${esc(a.returnSim.note)}</div>` : ""}
+            </td>
             <td class="num">${esc(a.grossText)}</td>
             <td class="num">${a.memberDiscountCents ? `-${fmtCents(a.memberDiscountCents)}` : "—"}</td>
             <td class="num">${a.proratedVoucherCents ? `-${fmtCents(a.proratedVoucherCents)}` : "—"}</td>
@@ -418,6 +438,14 @@ function render(): void {
       if (url) void app.openLink({ url });
     };
   });
+
+  const walletSel = root.querySelector<HTMLSelectElement>("#select-wallet");
+  if (walletSel) {
+    walletSel.onchange = () => {
+      state.walletPlatform = walletSel.value === "jd" ? "jd" : "taobao";
+      void recalcCheckout();
+    };
+  }
 
   const splitEl = root.querySelector<HTMLInputElement>("#toggle-split");
   if (splitEl) {

@@ -148,10 +148,44 @@ export interface SolveCheckoutPlanRequest {
   maxSubOrders?: number;
 }
 
+/**
+ * Parses voucher expiry timestamps cleanly in Asia/Shanghai (+08:00) when no offset is present.
+ * Date-only strings like "2026-12-18" map to end-of-day "2026-12-18T23:59:59+08:00"
+ * so valid same-day JD coupons are never prematurely treated as expired.
+ */
+export function parseExpiryTimestamp(expiresAt?: string): number | null {
+  if (!expiresAt) return null;
+  const s = expiresAt.trim();
+  if (!s) return null;
+  // Already ISO with timezone (Z or +/-HH:MM)
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(s)) {
+    const ts = Date.parse(s);
+    return Number.isNaN(ts) ? null : ts;
+  }
+  // Date only: YYYY-MM-DD
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) {
+    const [y, m, d] = s.split("-");
+    const iso = `${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}T23:59:59+08:00`;
+    const ts = Date.parse(iso);
+    return Number.isNaN(ts) ? null : ts;
+  }
+  // Date + HH:mm or HH:mm:ss without timezone
+  const dtMatch = s.match(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/,
+  );
+  if (dtMatch) {
+    const [, y, m, d, hh, mm, ss] = dtMatch;
+    const iso = `${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}T${hh!.padStart(2, "0")}:${mm}:${ss ?? "59"}+08:00`;
+    const ts = Date.parse(iso);
+    return Number.isNaN(ts) ? null : ts;
+  }
+  const fallback = Date.parse(s.replace(" ", "T"));
+  return Number.isNaN(fallback) ? null : fallback;
+}
+
 function isVoucherExpired(voucher: Voucher, now: Date): boolean {
-  if (!voucher.expiresAt) return false;
-  const ts = Date.parse(voucher.expiresAt.replace(" ", "T"));
-  if (Number.isNaN(ts)) return false;
+  const ts = parseExpiryTimestamp(voucher.expiresAt);
+  if (ts === null) return false;
   return ts < now.getTime();
 }
 
@@ -182,46 +216,76 @@ interface ItemLayerCalc {
   shippingCents: Cents;
 }
 
-function computeItemBaseLayers(
-  item: CheckoutItemInput,
+function computeSubOrderItemLayers(
+  items: CheckoutItemInput[],
   wallet: WalletSnapshot,
-): ItemLayerCalc {
-  const grossCents = item.listedPriceCents * item.qty;
-  const rawStoreDed = item.storeDiscountCents + item.officialInstantOffCents;
-  let storeDeductionCents = Math.min(grossCents, rawStoreDed);
-  const afterInitialStore = grossCents - storeDeductionCents;
+): ItemLayerCalc[] {
+  // Step 1: per-item store instant discounts
+  const initial = items.map((item) => {
+    const grossCents = item.listedPriceCents * item.qty;
+    const rawStoreDed = item.storeDiscountCents + item.officialInstantOffCents;
+    const baseStoreDed = Math.min(grossCents, rawStoreDed);
+    const afterInitialStore = Math.max(0, grossCents - baseStoreDed);
+    return { item, grossCents, baseStoreDed, afterInitialStore };
+  });
 
-  if (
-    item.storeCouponCents > 0 &&
-    afterInitialStore >= item.storeCouponMinSpendCents
-  ) {
-    const couponApplied = Math.min(afterInitialStore, item.storeCouponCents);
-    storeDeductionCents += couponApplied;
+  // Step 2: pool same-store items for shared store coupons (e.g. two ¥150 items sharing 满299-30)
+  const extraStoreCouponByIdx = new Array<Cents>(items.length).fill(0);
+  const byShop = new Map<string, number[]>();
+  for (let i = 0; i < initial.length; i++) {
+    const it = initial[i]!.item;
+    if (it.storeCouponCents <= 0) continue;
+    const key = it.shopName ? it.shopName.trim().toLowerCase() : `__item_${i}`;
+    const list = byShop.get(key) ?? [];
+    list.push(i);
+    byShop.set(key, list);
+  }
+  for (const idxs of byShop.values()) {
+    const shopSubtotal = idxs.reduce((acc, idx) => acc + initial[idx]!.afterInitialStore, 0);
+    // Pick the best eligible store coupon declared on items in this shop
+    let bestCoupon = 0;
+    for (const idx of idxs) {
+      const it = initial[idx]!.item;
+      if (shopSubtotal >= it.storeCouponMinSpendCents && it.storeCouponCents > bestCoupon) {
+        bestCoupon = it.storeCouponCents;
+      }
+    }
+    if (bestCoupon > 0) {
+      const capped = Math.min(shopSubtotal, bestCoupon);
+      const weights = idxs.map((idx) => initial[idx]!.afterInitialStore);
+      const splits = allocateProportionally(capped, weights);
+      for (let k = 0; k < idxs.length; k++) {
+        extraStoreCouponByIdx[idxs[k]!] = splits[k] ?? 0;
+      }
+    }
   }
 
-  const postStoreCents = Math.max(0, grossCents - storeDeductionCents);
-  const memberRate =
-    item.memberDiscountEligible && wallet.memberDiscountRate < 1
-      ? wallet.memberDiscountRate
-      : 1;
-  const { afterCents: afterMemberCents, discountCents: memberDiscountCents } =
-    applyMemberRate(postStoreCents, memberRate);
+  return initial.map((row, i) => {
+    const storeDeductionCents = row.baseStoreDed + (extraStoreCouponByIdx[i] ?? 0);
+    const postStoreCents = Math.max(0, row.grossCents - storeDeductionCents);
+    const memberRate =
+      row.item.memberDiscountEligible && wallet.memberDiscountRate < 1
+        ? wallet.memberDiscountRate
+        : 1;
+    const { afterCents: afterMemberCents, discountCents: memberDiscountCents } =
+      applyMemberRate(postStoreCents, memberRate);
 
-  const cashSubsidyCents = Math.min(afterMemberCents, item.cashSubsidyCents);
-  const afterCash = afterMemberCents - cashSubsidyCents;
-  const coinDiscountCents = Math.min(afterCash, item.coinDiscountCents);
+    const cashSubsidyCents = Math.min(afterMemberCents, row.item.cashSubsidyCents);
+    const afterCash = afterMemberCents - cashSubsidyCents;
+    const coinDiscountCents = Math.min(afterCash, row.item.coinDiscountCents);
 
-  return {
-    item,
-    grossCents,
-    storeDeductionCents,
-    postStoreCents,
-    memberDiscountCents,
-    afterMemberCents,
-    cashSubsidyCents,
-    coinDiscountCents,
-    shippingCents: item.shippingCents,
-  };
+    return {
+      item: row.item,
+      grossCents: row.grossCents,
+      storeDeductionCents,
+      postStoreCents,
+      memberDiscountCents,
+      afterMemberCents,
+      cashSubsidyCents,
+      coinDiscountCents,
+      shippingCents: row.item.shippingCents,
+    };
+  });
 }
 
 function computeCrossStoreDiscount(
@@ -281,7 +345,7 @@ export function evaluateSubOrder(
   orderIndex: number,
   allAvailableVouchers: Voucher[],
 ): SolvedSubOrder {
-  const calcs = items.map((it) => computeItemBaseLayers(it, wallet));
+  const calcs = computeSubOrderItemLayers(items, wallet);
   const grossCents = calcs.reduce((a, c) => a + c.grossCents, 0);
   const totalStoreDed = calcs.reduce((a, c) => a + c.storeDeductionCents, 0);
   const postStoreCents = calcs.reduce((a, c) => a + c.postStoreCents, 0);
@@ -510,31 +574,33 @@ export function evaluateSubOrder(
   const payTotalCents = netItemsPay + shippingCents;
   const totalDiscountCents = Math.max(0, grossCents - netItemsPay);
 
-  // Gap hints to higher vouchers
+  // Gap hints to higher vouchers (supports both fixed & percentage vouchers)
   const gapHints: VoucherGapHint[] = [];
   for (const v of allAvailableVouchers) {
     if (!v.enabled) continue;
     const w = computeEligibleWeights(v).reduce((a, b) => a + b, 0);
     if (w <= 0 || w >= v.minSpendCents) continue;
-    const extraSave = v.discountCents - appliedVoucherCents;
+    const unlockedNominalDisc = computeVoucherDiscountForBase(v, v.minSpendCents);
+    const extraSave = unlockedNominalDisc - appliedVoucherCents;
     if (extraSave <= 0) continue;
     const needMore = v.minSpendCents - w;
     // Show actionable hints (within 500 yuan or within 50% of threshold)
     if (needMore <= Math.max(50000, Math.floor(v.minSpendCents * 0.5))) {
+      const ratePct = v.discountRate
+        ? Number(((1 - v.discountRate) * 100).toFixed(2))
+        : Number(((unlockedNominalDisc / v.minSpendCents) * 100).toFixed(2));
       gapHints.push({
         voucherId: v.id,
         voucherName: v.name,
         minSpendCents: v.minSpendCents,
-        voucherDiscountCents: v.discountCents,
+        voucherDiscountCents: unlockedNominalDisc,
         currentEligibleBaseCents: w,
         needMoreCents: needMore,
         needMoreText: formatYuan(needMore),
         extraSaveCents: extraSave,
         extraSaveText: formatYuan(extraSave),
-        effectiveDiscountRatePct: Number(
-          ((v.discountCents / v.minSpendCents) * 100).toFixed(2),
-        ),
-        message: `再凑 ${formatYuan(needMore)} 可解锁「${v.name}」，额外多省 ${formatYuan(extraSave)}（满减率 ${((v.discountCents / v.minSpendCents) * 100).toFixed(1)}%）`,
+        effectiveDiscountRatePct: ratePct,
+        message: `再凑 ${formatYuan(needMore)} 可解锁「${v.name}」，额外多省 ${formatYuan(extraSave)}（满减率 ${ratePct.toFixed(1)}%）`,
       });
     }
   }
@@ -868,12 +934,22 @@ export function solveCheckoutPlan(
     fillerSuggestions.sort((a, b) => a.netIncrementalCostCents - b.netIncrementalCostCents);
   }
 
+  // Warn if total coin discounts exceed synced wallet coin balance
+  const totalCoinUsed = bestSubOrders.reduce(
+    (sum, o) => sum + o.allocations.reduce((a, x) => a + x.coinDiscountCents, 0),
+    0,
+  );
+  if (req.wallet.coinBalanceCents > 0 && totalCoinUsed > req.wallet.coinBalanceCents) {
+    warnings.push(
+      `本方案预计抵扣金币/京豆 ${formatYuan(totalCoinUsed)}，超出当前账号余额 ${formatYuan(req.wallet.coinBalanceCents)}，实付可能上浮 ${formatYuan(totalCoinUsed - req.wallet.coinBalanceCents)}。`,
+    );
+  }
+
   // Flag vouchers expiring within 72 hours
   const activeVouchers = expandVouchers(req.wallet.vouchers, now);
   for (const v of activeVouchers) {
-    if (!v.expiresAt) continue;
-    const ts = Date.parse(v.expiresAt.replace(" ", "T"));
-    if (!Number.isNaN(ts)) {
+    const ts = parseExpiryTimestamp(v.expiresAt);
+    if (ts !== null) {
       const hoursLeft = (ts - now.getTime()) / 3_600_000;
       if (hoursLeft > 0 && hoursLeft <= 72) {
         warnings.push(

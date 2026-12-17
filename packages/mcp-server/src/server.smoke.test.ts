@@ -60,6 +60,12 @@ describe("BuyLens v2 MCP Server End-to-End Stdio Smoke Test", () => {
       const solveToolMeta = toolsResp.tools.find((t) => t.name === "solve_checkout_plan") as any;
       expect(solveToolMeta?._meta?.ui?.resourceUri).toBe("ui://buylens/workbench.html");
 
+      // Regression check: shopping_profile inputSchema must NOT emit array-form tuple items / prefixItems
+      const profileTool = toolsResp.tools.find((t) => t.name === "shopping_profile") as any;
+      const profileSchemaStr = JSON.stringify(profileTool?.inputSchema ?? {});
+      expect(profileSchemaStr).not.toContain("prefixItems");
+      expect(profileSchemaStr).toContain('"budgetCentsRange":{"type":"array"');
+
       // 1. shopping_profile
       const profRes = await client.callTool({
         name: "shopping_profile",

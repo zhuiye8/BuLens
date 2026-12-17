@@ -666,6 +666,147 @@ describe("Golden Anchor Suite — 2. Real 2026-12-17 Taobao Shuangdan Checkout &
     expect(plan.totalPayCents).toBe(40550);
     expect(plan.subOrders[0]!.appliedVoucher?.id).toBe("jd_480_60");
   });
+
+  it("15f. Date-only expiry '2026-12-17' stays valid through 23:59:59+08:00 (no UTC midnight premature expiry)", () => {
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "jd",
+      membership: "jd_plus",
+      memberDiscountRate: 1,
+      vouchers: [
+        {
+          id: "jd_same_day",
+          name: "当日有效东券 满200减20",
+          platform: "jd",
+          minSpendCents: 20000,
+          discountCents: 2000,
+          scope: "physical",
+          expiresAt: "2026-12-17",
+          quantity: 1,
+          enabled: true,
+        },
+      ],
+    });
+    const eveningChina = new Date("2026-12-17T21:00:00+08:00");
+    const plan = solveCheckoutPlan(
+      {
+        items: [
+          {
+            id: "x1",
+            title: "测试件",
+            platform: "jd",
+            shopName: "自营",
+            qty: 1,
+            listedPriceCents: 25000,
+            storeDiscountCents: 0,
+            officialInstantOffCents: 0,
+            storeCouponCents: 0,
+            storeCouponMinSpendCents: 0,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+            coinDiscountCents: 0,
+            voucherEligible: true,
+            voucherScope: "physical",
+            crossStoreEligible: false,
+            shippingCents: 0,
+            returnUncertain: false,
+            isFiller: false,
+          },
+        ],
+        wallet,
+      },
+      eveningChina,
+    );
+    expect(plan.totalPayCents).toBe(23000);
+    expect(plan.subOrders[0]!.appliedVoucher?.id).toBe("jd_same_day");
+  });
+
+  it("15g. Percentage voucher generates accurate gapHints when threshold is not yet reached", () => {
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "jd",
+      membership: "jd_plus",
+      memberDiscountRate: 1,
+      vouchers: [
+        {
+          id: "jd_80pct_300",
+          name: "满300享8折券",
+          platform: "jd",
+          minSpendCents: 30000,
+          discountCents: 0,
+          discountRate: 0.8,
+          scope: "physical",
+          quantity: 1,
+          enabled: true,
+        },
+      ],
+    });
+    const plan = solveCheckoutPlan(
+      {
+        items: [
+          {
+            id: "x2",
+            title: "测试毛衣",
+            platform: "jd",
+            shopName: "自营",
+            qty: 1,
+            listedPriceCents: 26000,
+            storeDiscountCents: 0,
+            officialInstantOffCents: 0,
+            storeCouponCents: 0,
+            storeCouponMinSpendCents: 0,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+            coinDiscountCents: 0,
+            voucherEligible: true,
+            voucherScope: "physical",
+            crossStoreEligible: false,
+            shippingCents: 0,
+            returnUncertain: false,
+            isFiller: false,
+          },
+        ],
+        wallet,
+      },
+      NOW_2026_12_17,
+    );
+    expect(plan.subOrders[0]!.gapHints).toHaveLength(1);
+    expect(plan.subOrders[0]!.gapHints[0]!.needMoreCents).toBe(4000);
+    expect(plan.subOrders[0]!.gapHints[0]!.extraSaveCents).toBe(6000); // 20% of ¥300
+  });
+
+  it("15h. Same-store items pool together to unlock shared storeCouponMinSpendCents (e.g. 2x ¥150 -> 满299减30)", () => {
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "tmall",
+      membership: "none",
+      memberDiscountRate: 1,
+      vouchers: [],
+    });
+    const makeTee = (id: string): CheckoutItemInput => ({
+      id,
+      title: `优衣库打底T-${id}`,
+      platform: "tmall",
+      shopName: "优衣库官方旗舰店",
+      qty: 1,
+      listedPriceCents: 15000,
+      storeDiscountCents: 0,
+      officialInstantOffCents: 0,
+      storeCouponCents: 3000,
+      storeCouponMinSpendCents: 29900,
+      memberDiscountEligible: false,
+      cashSubsidyCents: 0,
+      coinDiscountCents: 0,
+      voucherEligible: true,
+      voucherScope: "physical",
+      crossStoreEligible: false,
+      shippingCents: 0,
+      returnUncertain: false,
+      isFiller: false,
+    });
+    const plan = solveCheckoutPlan(
+      { items: [makeTee("a"), makeTee("b")], wallet, allowSplitOrders: false },
+      NOW_2026_12_17,
+    );
+    expect(plan.totalPayCents).toBe(27000); // 300 - 30 = 270
+  });
 });
 
 describe("Golden Anchor Suite — 3. Authenticity, Material, Fit & Fail-Closed Audit", () => {
@@ -915,6 +1056,78 @@ describe("Golden Anchor Suite — 3. Authenticity, Material, Fit & Fail-Closed A
     );
     expect(res.verdict).toBe("WARN");
     expect(res.flags.some((f) => f.code === "DRY_CLEAN_ONLY")).toBe(true);
+  });
+
+  it("25b. Chinese measurement aliases (裤长/裤脚宽/大腿围) normalize accurately, and bad composition sum or unknown category caps Fail-Closed", () => {
+    const resCn = auditCandidate(
+      {
+        id: "pants_cn_keys",
+        compareGroup: "pants",
+        category: "pants",
+        platform: "tmall",
+        title: "燕麦米白双褶宽直筒西裤",
+        shopName: "优衣库官方旗舰店",
+        shopBadges: ["官方旗舰店"],
+        listedPriceCents: 29900,
+        netPriceCents: 24900,
+        composition: [
+          { material: "聚酯纤维", percent: 68 },
+          { material: "粘胶纤维", percent: 29 },
+          { material: "氨纶", percent: 3 },
+        ],
+        hasWashLabelEvidence: true,
+        hasSizeChartEvidence: true,
+        flatMeasurements: { 裤长: 100, 裤脚宽: 22, 大腿围: 35 },
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      profile,
+    );
+    expect(resCn.verdict).toBe("PASS");
+
+    const resBadSum = auditCandidate(
+      {
+        id: "bad_ocr_sum",
+        compareGroup: "sweater",
+        category: "tops_midlayer",
+        platform: "tmall",
+        title: "燕麦白毛衣",
+        shopName: "优衣库官方旗舰店",
+        shopBadges: ["官方旗舰店"],
+        listedPriceCents: 29900,
+        netPriceCents: 24900,
+        composition: [{ material: "绵羊毛", percent: 40 }],
+        hasWashLabelEvidence: true,
+        hasSizeChartEvidence: true,
+        flatMeasurements: { 衣长: 67 },
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      profile,
+    );
+    expect(resBadSum.verdict).toBe("WARN");
+    expect(resBadSum.flags.some((f) => f.code === "INVALID_COMPOSITION_SUM")).toBe(true);
+
+    const resUnknown = auditCandidate(
+      {
+        id: "unknown_cat",
+        compareGroup: "watch",
+        category: "smartwatch_unconfigured",
+        platform: "jd",
+        title: "智能手表",
+        shopName: "京东自营官方旗舰店",
+        shopBadges: ["京东自营"],
+        listedPriceCents: 99900,
+        netPriceCents: 89900,
+        hasWashLabelEvidence: false,
+        hasSizeChartEvidence: false,
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      profile,
+    );
+    expect(resUnknown.verdict).toBe("WARN");
+    expect(resUnknown.flags.some((f) => f.code === "UNKNOWN_CATEGORY_RULE")).toBe(true);
   });
 });
 
