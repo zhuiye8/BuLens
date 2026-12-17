@@ -32,7 +32,11 @@ describe("BuyLens v2 MCP Server End-to-End Stdio Smoke Test", () => {
       const toolsResp = await client.listTools();
       const toolNames = toolsResp.tools.map((t) => t.name).sort();
       expect(toolNames).toEqual([
+        "app_delete_profile",
+        "app_import_jd_sizes",
         "app_recalc_checkout",
+        "app_save_profile",
+        "app_set_active_profile",
         "app_workbench_state",
         "audit_candidate",
         "browser_inspect_item",

@@ -10,6 +10,7 @@ import {
   createDefaultCleanFitProfile,
   formatYuan,
   loadProfile,
+  ProfileStore,
   saveProfileAtomic,
   ShoppingLedger,
   solveCheckoutPlan,
@@ -1223,6 +1224,53 @@ describe("Golden Anchor Suite — 4. Deterministic Profile & SQLite Compare Ledg
       expect(ranked[1]!.verdict).toBe("BLOCK");
     } finally {
       ledger.close();
+    }
+  });
+
+  it("28. Multi-member ProfileStore supports family/friend CRUD, active switching, and non-destructive JD size import", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "buylens-profiles-"));
+    try {
+      const store = new ProfileStore(tmpDir);
+      expect(store.getActiveProfileId()).toBe("me");
+      expect(store.listProfiles().profiles).toHaveLength(1);
+
+      // Merge imported JD sizes: updates "me" body measurements without wiping style/categoryRules, creates new family member "妈妈"
+      const merged = store.mergeImportedProfiles([
+        {
+          source: "jd",
+          name: "自己",
+          gender: "男",
+          heightCm: 172,
+          weightKg: 72,
+          waistCm: 84,
+          shoeSize: "42",
+        },
+        {
+          source: "jd",
+          name: "妈妈",
+          gender: "女",
+          heightCm: 160,
+          weightKg: 54,
+          shoeSize: "37",
+        },
+      ]);
+      expect(merged.updatedIds).toEqual(["me"]);
+      expect(merged.createdIds).toEqual(["妈妈"]);
+
+      const me = store.getProfile("me");
+      expect(me.demographics.waistCm).toBe(84);
+      expect(me.style.targetVibe).toContain("Clean Fit"); // preserved!
+      expect(me.categoryRules["insole"]).toBeDefined(); // preserved!
+
+      const mom = store.setActiveProfileId("妈妈");
+      expect(mom.displayName).toBe("妈妈");
+      expect(store.getActiveProfileId()).toBe("妈妈");
+
+      expect(() => store.deleteProfile("me")).toThrow(/primary/i);
+      expect(store.deleteProfile("妈妈")).toBe(true);
+      expect(store.getActiveProfileId()).toBe("me");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

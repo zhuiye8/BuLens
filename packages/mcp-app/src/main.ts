@@ -5,12 +5,13 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
-type ActiveTab = "compare" | "checkout";
+type ActiveTab = "compare" | "checkout" | "profiles";
 
 interface WorkbenchState {
   activeTab: ActiveTab;
   loading: boolean;
   error?: string;
+  notice?: string;
   groups: Array<{
     compareGroup: string;
     count: number;
@@ -20,6 +21,11 @@ interface WorkbenchState {
   selectedGroup?: string;
   candidates: Array<Record<string, any>>;
   wallets: Array<Record<string, any>>;
+  // Multi-member profiles state
+  profiles: Array<Record<string, any>>;
+  activeProfileId: string;
+  editingProfileId: string;
+  creatingNewMember: boolean;
   // Checkout interactive solver state
   checkoutItems: Array<Record<string, any>>;
   checkedItemIds: Set<string>;
@@ -30,11 +36,15 @@ interface WorkbenchState {
 }
 
 const state: WorkbenchState = {
-  activeTab: "compare",
+  activeTab: "profiles",
   loading: false,
   groups: [],
   candidates: [],
   wallets: [],
+  profiles: [],
+  activeProfileId: "me",
+  editingProfileId: "me",
+  creatingNewMember: false,
   checkoutItems: [],
   checkedItemIds: new Set<string>(),
   walletPlatform: "taobao",
@@ -77,6 +87,25 @@ function ingestPayload(payload: Record<string, any> | undefined): void {
     state.activeTab = "checkout";
   }
 
+  if (Array.isArray(payload.profiles)) {
+    state.profiles = payload.profiles;
+    if (payload.activeProfileId) {
+      state.activeProfileId = String(payload.activeProfileId);
+    }
+    if (!state.creatingNewMember) {
+      const stillExists = state.profiles.some((p) => p.id === state.editingProfileId);
+      if (!stillExists) {
+        state.editingProfileId = state.activeProfileId || state.profiles[0]?.id || "me";
+      }
+    }
+  }
+  if (payload.view === "profiles") {
+    state.activeTab = "profiles";
+    if (payload.profile?.id) {
+      state.editingProfileId = String(payload.profile.id);
+      state.creatingNewMember = false;
+    }
+  }
   if (Array.isArray(payload.groups)) {
     state.groups = payload.groups;
   }
@@ -97,13 +126,14 @@ function ingestPayload(payload: Record<string, any> | undefined): void {
   if (Array.isArray(payload.candidates)) {
     state.candidates = payload.candidates;
     if (payload.compareGroup) state.selectedGroup = String(payload.compareGroup);
-    if (!payload.subOrders && payload.view !== "checkout") {
+    if (payload.view === "compare") {
       state.activeTab = "compare";
     }
   }
   if (payload.view === "workbench") {
     if (state.checkoutPlan) state.activeTab = "checkout";
-    else state.activeTab = "compare";
+    else if (state.candidates.length > 0) state.activeTab = "compare";
+    else state.activeTab = "profiles";
   }
 }
 
@@ -387,9 +417,223 @@ function renderCheckoutTab(): string {
   return `${pickerHtml}${kpis}${warningsHtml}${subOrdersHtml}${fillersHtml}`;
 }
 
+function parseOptNum(raw: string): number | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function splitTags(raw: string): string[] {
+  return raw
+    .split(/[,，、;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function relationLabel(rel?: string): string {
+  if (rel === "self") return "本人";
+  if (rel === "family") return "家人";
+  if (rel === "friend") return "朋友";
+  return "成员";
+}
+
+function renderProfilesTab(): string {
+  const memberPills = state.profiles
+    .map((p) => {
+      const isActive = p.id === state.activeProfileId;
+      const isEditing = !state.creatingNewMember && p.id === state.editingProfileId;
+      const hw = `${p.demographics?.heightCm ?? "?"}cm/${p.demographics?.weightKg ?? "?"}kg`;
+      return `<button class="btn ${isEditing ? "btn-primary" : ""}" data-select-profile="${esc(p.id)}">${esc(p.displayName)}（${relationLabel(p.relation)} · ${hw}）${isActive ? " ★当前" : ""}</button>`;
+    })
+    .join("");
+
+  const current: Record<string, any> = state.creatingNewMember
+    ? {
+        id: "",
+        displayName: "",
+        relation: "family",
+        demographics: {
+          gender: "女",
+          heightCm: 165,
+          weightKg: 55,
+          bodyType: "",
+        },
+        style: {
+          targetVibe: "",
+          existingWardrobe: [],
+          preferredColors: [],
+          avoidStyleTags: [],
+        },
+        laundry: {
+          machineWashOnly: true,
+          usesDryer: false,
+          notes: "",
+        },
+        categoryRules: {},
+        notes: "",
+      }
+    : state.profiles.find((p) => p.id === state.editingProfileId) || state.profiles[0] || {};
+
+  const demo = current.demographics || {};
+  const style = current.style || {};
+  const laundry = current.laundry || {};
+  const isNew = state.creatingNewMember;
+  const isMe = !isNew && current.id === "me";
+  const isActive = !isNew && current.id === state.activeProfileId;
+
+  return `
+    <div class="controls">
+      <div class="group-bar" style="flex:1">
+        ${memberPills}
+        <button class="btn ${isNew ? "btn-primary" : ""}" id="btn-new-member">+ 新建家人/朋友</button>
+      </div>
+      <button class="btn" id="btn-import-jd">↓ 从京东尺码中心同步</button>
+    </div>
+
+    <form id="profile-form" class="card" autocomplete="off">
+      <div class="card-head">
+        <span class="card-title">${isNew ? "新建成员档案（家人 / 朋友）" : `编辑档案：${esc(current.displayName || current.id)}`}</span>
+        <div class="chips">
+          ${isActive ? `<span class="pill pill-pass">当前选品生效中</span>` : ""}
+          <span class="pill pill-neutral">本地 YAML · 0 Token 落盘</span>
+        </div>
+      </div>
+
+      <div class="meta"><strong>一、基础信息与身体数据</strong></div>
+      <div class="form-grid">
+        <div class="field">
+          <label>称呼 *</label>
+          <input name="displayName" value="${esc(current.displayName || "")}" placeholder="如：我自己 / 妈妈 / 伴侣" required />
+        </div>
+        <div class="field">
+          <label>关系</label>
+          <select name="relation">
+            <option value="self" ${current.relation === "self" ? "selected" : ""}>本人</option>
+            <option value="family" ${current.relation === "family" ? "selected" : ""}>家人</option>
+            <option value="friend" ${current.relation === "friend" ? "selected" : ""}>朋友</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>性别</label>
+          <select name="gender">
+            <option value="男" ${demo.gender === "男" ? "selected" : ""}>男</option>
+            <option value="女" ${demo.gender === "女" ? "selected" : ""}>女</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>年龄</label>
+          <input name="age" type="number" min="1" max="120" value="${esc(demo.age ?? "")}" placeholder="26" />
+        </div>
+        <div class="field">
+          <label>所在地区/气候</label>
+          <input name="region" value="${esc(demo.region ?? "")}" placeholder="如：江苏（冬季湿冷）" />
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label>身高 (cm) *</label>
+          <input name="heightCm" type="number" step="0.5" value="${esc(demo.heightCm ?? "")}" required />
+        </div>
+        <div class="field">
+          <label>体重 (kg) *</label>
+          <input name="weightKg" type="number" step="0.5" value="${esc(demo.weightKg ?? "")}" required />
+        </div>
+        <div class="field">
+          <label>鞋码</label>
+          <input name="shoeSize" value="${esc(demo.shoeSize ?? "")}" placeholder="如：42 / 37" />
+        </div>
+        <div class="field">
+          <label>脚长 (cm)</label>
+          <input name="footLengthCm" type="number" step="0.1" value="${esc(demo.footLengthCm ?? "")}" placeholder="如：26.0" />
+        </div>
+        <div class="field">
+          <label>脚型</label>
+          <input name="footType" value="${esc(demo.footType ?? "")}" placeholder="正常/宽脚/高脚背" />
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label>肩宽 (cm)</label>
+          <input name="shoulderCm" type="number" step="0.5" value="${esc(demo.shoulderCm ?? "")}" />
+        </div>
+        <div class="field">
+          <label>胸围 (cm)</label>
+          <input name="chestCm" type="number" step="0.5" value="${esc(demo.chestCm ?? "")}" />
+        </div>
+        <div class="field">
+          <label>腰围 (cm)</label>
+          <input name="waistCm" type="number" step="0.5" value="${esc(demo.waistCm ?? "")}" />
+        </div>
+        <div class="field">
+          <label>臀围 (cm)</label>
+          <input name="hipCm" type="number" step="0.5" value="${esc(demo.hipCm ?? "")}" />
+        </div>
+        <div class="field">
+          <label>习惯裤长 (cm)</label>
+          <input name="pantsLengthCm" type="number" step="0.5" value="${esc(demo.pantsLengthCm ?? "")}" placeholder="如：100" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label>体型特征与痛点 *</label>
+        <input name="bodyType" value="${esc(demo.bodyType ?? "")}" placeholder="如：上半身偏瘦，下半身偏壮（腿围较粗）" required />
+      </div>
+
+      <div class="meta" style="margin-top:4px;"><strong>二、风格喜好、已有衣柜与洗护习惯</strong></div>
+      <div class="field">
+        <label>风格定位与诉求 *</label>
+        <input name="targetVibe" value="${esc(style.targetVibe ?? "")}" placeholder="如：Clean Fit 极简利落、显高显年轻" required />
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label>偏好色系（逗号或顿号分隔）</label>
+          <input name="preferredColors" value="${esc((style.preferredColors || []).join("、"))}" placeholder="燕麦白、暖米白、深藏青、炭黑" />
+        </div>
+        <div class="field">
+          <label>拒绝风格 / 避坑雷区（逗号分隔）</label>
+          <input name="avoidStyleTags" value="${esc((style.avoidStyleTags || []).join("、"))}" placeholder="大LOGO、印花、冷惨白、破洞" />
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label>已有搭配锚点衣柜（每行一件）</label>
+          <textarea name="existingWardrobe" placeholder="深炭灰过膝毛呢大衣&#10;百丽浅杏平底鞋">${esc((style.existingWardrobe || []).join("\n"))}</textarea>
+        </div>
+        <div class="field">
+          <label>洗护与补充备注</label>
+          <textarea name="laundryNotes" placeholder="如：仅机洗、羊毛自然晾干">${esc(laundry.notes ?? "")}</textarea>
+          <div class="chips" style="margin-top:4px;">
+            <label class="toggle-label"><input type="checkbox" name="machineWashOnly" ${laundry.machineWashOnly !== false ? "checked" : ""} /> 偏好机洗</label>
+            <label class="toggle-label"><input type="checkbox" name="usesDryer" ${laundry.usesDryer ? "checked" : ""} /> 使用烘干机</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions-row" style="margin-top:6px;">
+        <div class="chips">
+          <button type="submit" class="btn btn-primary">保存档案</button>
+          ${!isNew && !isActive ? `<button type="button" class="btn" id="btn-set-active">设为当前选品成员</button>` : ""}
+          ${isNew ? `<label class="toggle-label"><input type="checkbox" name="setActiveOnCreate" checked /> 创建后立即设为当前成员</label>` : ""}
+        </div>
+        ${!isNew && !isMe ? `<button type="button" class="btn btn-danger" id="btn-delete-member">删除此成员</button>` : ""}
+      </div>
+    </form>
+  `;
+}
+
 function render(): void {
   const root = document.getElementById("app");
   if (!root) return;
+
+  const activeProf = state.profiles.find((p) => p.id === state.activeProfileId);
+  const activeBadge = activeProf
+    ? `<span class="pill pill-pass">当前成员：${esc(activeProf.displayName)}</span>`
+    : "";
 
   const walletBadges = state.wallets
     .map(
@@ -404,26 +648,171 @@ function render(): void {
         <div class="brand">
           <span class="brand-dot"></span>
           <span>BuyLens 买手工作台</span>
-          ${state.loading ? `<span class="pill pill-neutral">计算中…</span>` : ""}
+          ${activeBadge}
+          ${state.loading ? `<span class="pill pill-neutral">处理中…</span>` : ""}
         </div>
         <div class="chips">${walletBadges}</div>
         <div class="tabs">
+          <button class="tab-btn ${state.activeTab === "profiles" ? "active" : ""}" data-tab="profiles">成员与偏好档案</button>
           <button class="tab-btn ${state.activeTab === "compare" ? "active" : ""}" data-tab="compare">同款横评证据卡</button>
           <button class="tab-btn ${state.activeTab === "checkout" ? "active" : ""}" data-tab="checkout">凑单拆单试算台</button>
         </div>
       </header>
       ${state.error ? `<div class="callout callout-bad">${esc(state.error)}</div>` : ""}
-      ${state.activeTab === "compare" ? renderCompareTab() : renderCheckoutTab()}
+      ${state.notice ? `<div class="callout callout-ok">${esc(state.notice)}</div>` : ""}
+      ${
+        state.activeTab === "profiles"
+          ? renderProfilesTab()
+          : state.activeTab === "compare"
+            ? renderCompareTab()
+            : renderCheckoutTab()
+      }
     </div>
   `;
 
   // Wire event listeners
   root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
     btn.onclick = () => {
-      state.activeTab = btn.dataset.tab === "checkout" ? "checkout" : "compare";
+      const t = btn.dataset.tab;
+      state.activeTab =
+        t === "checkout" ? "checkout" : t === "compare" ? "compare" : "profiles";
+      state.notice = undefined;
       render();
     };
   });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-select-profile]").forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.selectProfile;
+      if (!id) return;
+      state.editingProfileId = id;
+      state.creatingNewMember = false;
+      state.notice = undefined;
+      render();
+    };
+  });
+
+  const newBtn = root.querySelector<HTMLButtonElement>("#btn-new-member");
+  if (newBtn) {
+    newBtn.onclick = () => {
+      state.creatingNewMember = true;
+      state.notice = undefined;
+      render();
+    };
+  }
+
+  const importJdBtn = root.querySelector<HTMLButtonElement>("#btn-import-jd");
+  if (importJdBtn) {
+    importJdBtn.onclick = async () => {
+      state.notice = undefined;
+      const res = await callAppTool("app_import_jd_sizes", {});
+      if (res && res.status === "OK") {
+        ingestPayload(res);
+        const names = (res.imported || []).map((x: any) => x.name).join("、");
+        state.notice = `已从京东尺码中心同步 ${res.imported?.length ?? 0} 位成员（${names || "无"}），耗时 ${res.elapsedMs ?? 0}ms。`;
+        render();
+      }
+    };
+  }
+
+  const setActiveBtn = root.querySelector<HTMLButtonElement>("#btn-set-active");
+  if (setActiveBtn) {
+    setActiveBtn.onclick = async () => {
+      const res = await callAppTool("app_set_active_profile", {
+        profileId: state.editingProfileId,
+      });
+      if (res) {
+        ingestPayload(res);
+        state.notice = `已切换当前选品成员为「${res.active?.displayName || state.editingProfileId}」。`;
+        render();
+      }
+    };
+  }
+
+  const delBtn = root.querySelector<HTMLButtonElement>("#btn-delete-member");
+  if (delBtn) {
+    delBtn.onclick = async () => {
+      const res = await callAppTool("app_delete_profile", {
+        profileId: state.editingProfileId,
+      });
+      if (res) {
+        ingestPayload(res);
+        state.editingProfileId = state.activeProfileId;
+        state.notice = "已删除该成员档案。";
+        render();
+      }
+    };
+  }
+
+  const form = root.querySelector<HTMLFormElement>("#profile-form");
+  if (form) {
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(form);
+      const existing = state.creatingNewMember
+        ? undefined
+        : state.profiles.find((p) => p.id === state.editingProfileId);
+
+      const displayName = String(fd.get("displayName") || "").trim();
+      const heightCm = Number(fd.get("heightCm"));
+      const weightKg = Number(fd.get("weightKg"));
+      if (!displayName || !Number.isFinite(heightCm) || !Number.isFinite(weightKg)) {
+        state.error = "请填写称呼、有效身高和体重。";
+        render();
+        return;
+      }
+
+      const profilePayload = {
+        id: existing?.id || displayName,
+        displayName,
+        relation: String(fd.get("relation") || "family"),
+        demographics: {
+          age: parseOptNum(String(fd.get("age") || "")),
+          gender: String(fd.get("gender") || "男"),
+          region: String(fd.get("region") || "").trim() || undefined,
+          heightCm,
+          weightKg,
+          shoeSize: String(fd.get("shoeSize") || "").trim() || undefined,
+          footLengthCm: parseOptNum(String(fd.get("footLengthCm") || "")),
+          footType: String(fd.get("footType") || "").trim() || undefined,
+          shoulderCm: parseOptNum(String(fd.get("shoulderCm") || "")),
+          chestCm: parseOptNum(String(fd.get("chestCm") || "")),
+          waistCm: parseOptNum(String(fd.get("waistCm") || "")),
+          hipCm: parseOptNum(String(fd.get("hipCm") || "")),
+          pantsLengthCm: parseOptNum(String(fd.get("pantsLengthCm") || "")),
+          bodyType: String(fd.get("bodyType") || "").trim(),
+        },
+        style: {
+          targetVibe: String(fd.get("targetVibe") || "").trim(),
+          existingWardrobe: String(fd.get("existingWardrobe") || "")
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          preferredColors: splitTags(String(fd.get("preferredColors") || "")),
+          avoidStyleTags: splitTags(String(fd.get("avoidStyleTags") || "")),
+        },
+        laundry: {
+          machineWashOnly: fd.get("machineWashOnly") === "on",
+          usesDryer: fd.get("usesDryer") === "on",
+          notes: String(fd.get("laundryNotes") || "").trim() || undefined,
+        },
+        categoryRules: existing?.categoryRules || {},
+      };
+
+      const setActive = state.creatingNewMember && fd.get("setActiveOnCreate") === "on";
+      const res = await callAppTool("app_save_profile", {
+        profile: profilePayload,
+        setActive,
+      });
+      if (res && res.saved) {
+        state.creatingNewMember = false;
+        state.editingProfileId = res.profile?.id || state.editingProfileId;
+        ingestPayload(res);
+        state.notice = `档案「${displayName}」已保存落盘！`;
+        render();
+      }
+    };
+  }
 
   root.querySelectorAll<HTMLButtonElement>("[data-group]").forEach((btn) => {
     btn.onclick = () => {

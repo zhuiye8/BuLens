@@ -4,6 +4,7 @@ import {
   assertSafeActionText,
   assertSafeNavigationUrl,
   detectRiskWall,
+  parseJdSizeRoleText,
   parseJdVouchersFromText,
   parseVouchersFromText,
   SessionBudgetGuard,
@@ -162,5 +163,32 @@ describe("Browser CDP Safety Red Lines & Voucher Parser", () => {
     expect(cache.get("c")?.value).toBe("v3");
     cache.set("d", "v4", -1); // immediately expired
     expect(cache.get("d")).toBeNull();
+  });
+
+  it("09. Parses JD Size Center role text cleanly (height, weight, measurements, shoe size)", () => {
+    const body = `
+      姓名：
+      自己
+      性别：
+      男
+      身高：
+      172cm
+      体重：
+      72kg
+      肩宽： 45cm
+      腰围： 84cm
+      裤长： 100cm
+    `;
+    const shoe = `鞋码： 42码\n脚长： 26.0cm`;
+    const parsed = parseJdSizeRoleText(body, shoe);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.name).toBe("自己");
+    expect(parsed?.heightCm).toBe(172);
+    expect(parsed?.weightKg).toBe(72);
+    expect(parsed?.shoulderCm).toBe(45);
+    expect(parsed?.waistCm).toBe(84);
+    expect(parsed?.pantsLengthCm).toBe(100);
+    expect(parsed?.shoeSize).toBe("42");
+    expect(parsed?.footLengthCm).toBe(26);
   });
 });

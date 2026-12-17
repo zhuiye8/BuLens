@@ -158,9 +158,13 @@ export const CategoryConstraintSchema = z.object({
 });
 export type CategoryConstraint = z.infer<typeof CategoryConstraintSchema>;
 
+export const MemberRelationSchema = z.enum(["self", "family", "friend"]);
+export type MemberRelation = z.infer<typeof MemberRelationSchema>;
+
 export const ShoppingProfileSchema = z.object({
-  id: z.string().default("me"),
-  displayName: z.string().default("我自己"),
+  id: z.string().min(1).default("me"),
+  displayName: z.string().min(1).default("我自己"),
+  relation: MemberRelationSchema.default("self"),
   demographics: z.object({
     age: z.number().int().optional(),
     gender: z.string().optional(),
@@ -168,7 +172,13 @@ export const ShoppingProfileSchema = z.object({
     heightCm: z.number().positive(),
     weightKg: z.number().positive(),
     shoeSize: z.string().optional(),
+    footLengthCm: z.number().positive().optional(),
+    footType: z.string().optional(),
+    shoulderCm: z.number().positive().optional(),
+    chestCm: z.number().positive().optional(),
     waistCm: z.number().positive().optional(),
+    hipCm: z.number().positive().optional(),
+    pantsLengthCm: z.number().positive().optional(),
     bodyType: z.string(),
   }),
   style: z.object({
@@ -183,5 +193,22 @@ export const ShoppingProfileSchema = z.object({
     notes: z.string().optional(),
   }),
   categoryRules: z.record(z.string(), CategoryConstraintSchema).default({}),
+  notes: z.string().optional(),
 });
 export type ShoppingProfile = z.infer<typeof ShoppingProfileSchema>;
+
+export const ImportedBodyProfileSchema = z.object({
+  source: z.enum(["jd", "taobao"]),
+  name: z.string().min(1),
+  gender: z.string().optional(),
+  heightCm: z.number().positive().optional(),
+  weightKg: z.number().positive().optional(),
+  shoulderCm: z.number().positive().optional(),
+  chestCm: z.number().positive().optional(),
+  waistCm: z.number().positive().optional(),
+  hipCm: z.number().positive().optional(),
+  pantsLengthCm: z.number().positive().optional(),
+  shoeSize: z.string().optional(),
+  footLengthCm: z.number().positive().optional(),
+});
+export type ImportedBodyProfile = z.infer<typeof ImportedBodyProfileSchema>;

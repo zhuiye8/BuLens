@@ -3,9 +3,11 @@ import path from "node:path";
 import type { Page } from "playwright-core";
 import {
   classifyStoreTrust,
+  ImportedBodyProfileSchema,
   WalletSnapshotSchema,
   yuanToCents,
   type CheckoutItemInput,
+  type ImportedBodyProfile,
   type Platform,
   type TrustTier,
   type Voucher,
@@ -1341,4 +1343,144 @@ export async function inspectItemViaCdp(
     inspectCache.set(cacheKey, finalRes);
   }
   return finalRes;
+}
+
+export interface SyncJdSizeCenterResult {
+  status: "OK" | "NEED_HUMAN";
+  humanActionRequired?: string;
+  profiles: ImportedBodyProfile[];
+  elapsedMs: number;
+  notes: string[];
+}
+
+/** Parses one role's text from JD Size Center (`helper.jd.com/IDPlus/pchtml/size-center.html`). */
+export function parseJdSizeRoleText(
+  bodyText: string,
+  shoeTabText = "",
+): ImportedBodyProfile | null {
+  const combined = `${bodyText}\n${shoeTabText}`;
+  const pickNum = (re: RegExp): number | undefined => {
+    const m = combined.match(re);
+    if (!m?.[1]) return undefined;
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+  const nameMatch = bodyText.match(/姓名[:：]\s*([^\r\n]{1,24})/);
+  const name = nameMatch?.[1]?.trim();
+  if (!name) return null;
+
+  const genderMatch = bodyText.match(/性别[:：]\s*(男|女)/);
+  const shoeMatch = combined.match(/(?:鞋码|平时鞋码|运动鞋码|皮鞋码)[:：]?\s*(\d{2}(?:\.5)?)\s*码?/);
+
+  return ImportedBodyProfileSchema.parse({
+    source: "jd",
+    name,
+    gender: genderMatch?.[1],
+    heightCm: pickNum(/身高[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
+    weightKg: pickNum(/体重[:：]\s*(\d{2,3}(?:\.\d+)?)\s*kg/i),
+    shoulderCm: pickNum(/肩宽[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
+    chestCm: pickNum(/胸围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
+    waistCm: pickNum(/腰围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
+    hipCm: pickNum(/臀围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
+    pantsLengthCm: pickNum(/裤长[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
+    footLengthCm: pickNum(/脚长[:：]\s*(\d{2}(?:\.\d+)?)\s*cm/i),
+    shoeSize: shoeMatch?.[1],
+  });
+}
+
+/**
+ * Reads all roles (self + family/friends) saved in JD's official PC Size Center
+ * (`https://helper.jd.com/IDPlus/pchtml/size-center.html`). Strictly read-only.
+ */
+export async function syncJdSizeCenterViaCdp(
+  client: ShoppingCdpClient,
+): Promise<SyncJdSizeCenterResult> {
+  const startedAt = Date.now();
+  const notes: string[] = [];
+
+  return client.withBrowserContext(async (context) => {
+    const page = await client.openWorkingPage(context, true);
+    try {
+      const risk = await client.safeNavigateAndCheck(
+        page,
+        "https://helper.jd.com/IDPlus/pchtml/size-center.html",
+        { readySelector: "text=身材尺码", readyTimeoutMs: 4200, settleMs: 350, fastMode: true },
+      );
+      if (risk.blocked) {
+        return {
+          status: "NEED_HUMAN",
+          humanActionRequired: risk.reason,
+          profiles: [],
+          elapsedMs: Date.now() - startedAt,
+          notes,
+        };
+      }
+
+      // Discover all saved role tabs listed before "新建角色"
+      const roleNames = await page
+        .evaluate(() => {
+          const all = Array.from(document.querySelectorAll("li, div, span, a"));
+          const newRoleEl = all.find((el) => (el.textContent || "").trim() === "新建角色");
+          const parent = newRoleEl?.parentElement;
+          if (!parent) return [] as string[];
+          const names: string[] = [];
+          for (const child of Array.from(parent.children)) {
+            const txt = (child.textContent || "").trim();
+            if (txt && txt !== "新建角色" && txt.length <= 20 && !names.includes(txt)) {
+              names.push(txt);
+            }
+          }
+          return names;
+        })
+        .catch(() => [] as string[]);
+
+      const profiles: ImportedBodyProfile[] = [];
+      const readCurrentRole = async (): Promise<ImportedBodyProfile | null> => {
+        const bodyText = await capturePageText(page);
+        let shoeText = "";
+        try {
+          const shoeTab = page.locator("text=鞋靴尺码").locator("visible=true").first();
+          if (await shoeTab.isVisible({ timeout: 800 }).catch(() => false)) {
+            await shoeTab.click({ timeout: 1500 });
+            await page.waitForTimeout(350);
+            shoeText = await capturePageText(page);
+            // Switch back to 身材尺码 for next role
+            const bodyTab = page.locator("text=身材尺码").locator("visible=true").first();
+            await bodyTab.click({ timeout: 1200 }).catch(() => {});
+            await page.waitForTimeout(250);
+          }
+        } catch {
+          // non-fatal
+        }
+        return parseJdSizeRoleText(bodyText, shoeText);
+      };
+
+      if (roleNames.length <= 1) {
+        const p = await readCurrentRole();
+        if (p) profiles.push(p);
+      } else {
+        for (const roleName of roleNames.slice(0, 8)) {
+          const roleBtn = page.getByText(roleName, { exact: true }).first();
+          if (await roleBtn.isVisible({ timeout: 800 }).catch(() => false)) {
+            await roleBtn.click({ timeout: 1500 }).catch(() => {});
+            await page.waitForTimeout(400);
+          }
+          const p = await readCurrentRole();
+          if (p && !profiles.some((x) => x.name === p.name)) {
+            profiles.push(p);
+          }
+        }
+      }
+
+      notes.push(`已从京东尺码中心读取 ${profiles.length} 位成员尺码（淘宝 PC 端暂未开放统一尺码中心，可在面板手动补充）。`);
+      return {
+        status: "OK",
+        profiles,
+        elapsedMs: Date.now() - startedAt,
+        notes,
+      };
+    } finally {
+      await page.close().catch(() => {});
+    }
+  });
 }

@@ -1,12 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
-import { ShoppingProfileSchema, type ShoppingProfile } from "./types.js";
+import {
+  ShoppingProfileSchema,
+  type ImportedBodyProfile,
+  type ShoppingProfile,
+} from "./types.js";
 
 export function createDefaultCleanFitProfile(): ShoppingProfile {
   return ShoppingProfileSchema.parse({
     id: "me",
     displayName: "我自己",
+    relation: "self",
     demographics: {
       age: 26,
       gender: "男",
@@ -14,6 +19,7 @@ export function createDefaultCleanFitProfile(): ShoppingProfile {
       heightCm: 172,
       weightKg: 72,
       shoeSize: "42",
+      footType: "正常脚型",
       bodyType: "上半身偏瘦，下半身偏壮（大腿与臀部围度较大）",
     },
     style: {
@@ -131,4 +137,221 @@ export function saveProfileAtomic(profilePath: string, profile: ShoppingProfile)
   fs.writeFileSync(tmpPath, yamlText, "utf-8");
   fs.renameSync(tmpPath, profilePath);
   return sorted;
+}
+
+// --- Multi-member profile store (`data/profiles/<id>.yaml` + legacy `data/profile.yaml` sync) ---
+
+export function sanitizeProfileId(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_\-\u4e00-\u9fa5]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return cleaned || `member_${Date.now()}`;
+}
+
+export class ProfileStore {
+  private readonly profilesDir: string;
+  private readonly legacyMePath: string;
+  private readonly activeMetaPath: string;
+
+  constructor(dataDir: string) {
+    this.profilesDir = path.join(dataDir, "profiles");
+    this.legacyMePath = path.join(dataDir, "profile.yaml");
+    this.activeMetaPath = path.join(this.profilesDir, "_active.json");
+    this.ensureBootstrapped();
+  }
+
+  private ensureBootstrapped(): void {
+    fs.mkdirSync(this.profilesDir, { recursive: true });
+    const meFile = this.fileFor("me");
+    if (!fs.existsSync(meFile)) {
+      if (fs.existsSync(this.legacyMePath)) {
+        const loaded = loadProfile(this.legacyMePath);
+        saveProfileAtomic(meFile, { ...loaded, id: "me" });
+      } else {
+        const def = createDefaultCleanFitProfile();
+        saveProfileAtomic(meFile, def);
+        saveProfileAtomic(this.legacyMePath, def);
+      }
+    }
+  }
+
+  private fileFor(id: string): string {
+    return path.join(this.profilesDir, `${sanitizeProfileId(id)}.yaml`);
+  }
+
+  getActiveProfileId(): string {
+    if (fs.existsSync(this.activeMetaPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.activeMetaPath, "utf-8")) as {
+          activeId?: string;
+        };
+        if (parsed.activeId && fs.existsSync(this.fileFor(parsed.activeId))) {
+          return parsed.activeId;
+        }
+      } catch {
+        // fallback to me
+      }
+    }
+    return "me";
+  }
+
+  setActiveProfileId(id: string): ShoppingProfile {
+    const safeId = sanitizeProfileId(id);
+    const target = this.fileFor(safeId);
+    if (!fs.existsSync(target)) {
+      throw new Error(`Profile "${safeId}" does not exist`);
+    }
+    const tmp = `${this.activeMetaPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify({ activeId: safeId }, null, 2), "utf-8");
+    fs.renameSync(tmp, this.activeMetaPath);
+    return loadProfile(target);
+  }
+
+  listProfiles(): { activeProfileId: string; profiles: ShoppingProfile[] } {
+    this.ensureBootstrapped();
+    const files = fs
+      .readdirSync(this.profilesDir)
+      .filter((f) => f.endsWith(".yaml") && !f.startsWith("_"))
+      .sort();
+
+    const profiles: ShoppingProfile[] = [];
+    for (const f of files) {
+      try {
+        profiles.push(loadProfile(path.join(this.profilesDir, f)));
+      } catch {
+        // skip malformed external files safely
+      }
+    }
+    // Always place "me" first, then alphabetical by id
+    profiles.sort((a, b) => {
+      if (a.id === "me" && b.id !== "me") return -1;
+      if (b.id === "me" && a.id !== "me") return 1;
+      return a.id.localeCompare(b.id);
+    });
+    return { activeProfileId: this.getActiveProfileId(), profiles };
+  }
+
+  getProfile(id?: string): ShoppingProfile {
+    const targetId = id ? sanitizeProfileId(id) : this.getActiveProfileId();
+    const file = this.fileFor(targetId);
+    if (!fs.existsSync(file)) {
+      if (targetId === "me") {
+        this.ensureBootstrapped();
+        return loadProfile(file);
+      }
+      throw new Error(`Profile "${targetId}" not found`);
+    }
+    return loadProfile(file);
+  }
+
+  saveProfile(profile: ShoppingProfile): ShoppingProfile {
+    const safeId = sanitizeProfileId(profile.id || profile.displayName);
+    const saved = saveProfileAtomic(this.fileFor(safeId), {
+      ...profile,
+      id: safeId,
+    });
+    if (safeId === "me") {
+      // Keep data/profile.yaml mirrored for backward compatibility
+      saveProfileAtomic(this.legacyMePath, saved);
+    }
+    return saved;
+  }
+
+  deleteProfile(id: string): boolean {
+    const safeId = sanitizeProfileId(id);
+    if (safeId === "me") {
+      throw new Error('Cannot delete primary profile "me"');
+    }
+    const file = this.fileFor(safeId);
+    if (!fs.existsSync(file)) return false;
+    fs.unlinkSync(file);
+    if (this.getActiveProfileId() === safeId) {
+      this.setActiveProfileId("me");
+    }
+    return true;
+  }
+
+  /**
+   * Non-destructively merges body measurements imported from JD Size Center into existing profiles
+   * (or creates new family/friend profiles) without overwriting hand-crafted style or category rules.
+   */
+  mergeImportedProfiles(imported: ImportedBodyProfile[]): {
+    updatedIds: string[];
+    createdIds: string[];
+  } {
+    const { profiles } = this.listProfiles();
+    const updatedIds: string[] = [];
+    const createdIds: string[] = [];
+
+    for (const imp of imported) {
+      const isSelf = /^(自己|我自己|本人|me)$/i.test(imp.name.trim());
+      const existing = isSelf
+        ? profiles.find((p) => p.id === "me")
+        : profiles.find(
+            (p) =>
+              p.displayName.trim() === imp.name.trim() ||
+              p.id === sanitizeProfileId(imp.name),
+          );
+
+      if (existing) {
+        const merged: ShoppingProfile = {
+          ...existing,
+          demographics: {
+            ...existing.demographics,
+            gender: imp.gender ?? existing.demographics.gender,
+            heightCm: imp.heightCm ?? existing.demographics.heightCm,
+            weightKg: imp.weightKg ?? existing.demographics.weightKg,
+            shoulderCm: imp.shoulderCm ?? existing.demographics.shoulderCm,
+            chestCm: imp.chestCm ?? existing.demographics.chestCm,
+            waistCm: imp.waistCm ?? existing.demographics.waistCm,
+            hipCm: imp.hipCm ?? existing.demographics.hipCm,
+            pantsLengthCm: imp.pantsLengthCm ?? existing.demographics.pantsLengthCm,
+            shoeSize: imp.shoeSize ?? existing.demographics.shoeSize,
+            footLengthCm: imp.footLengthCm ?? existing.demographics.footLengthCm,
+          },
+        };
+        this.saveProfile(merged);
+        updatedIds.push(merged.id);
+      } else {
+        const newId = sanitizeProfileId(imp.name);
+        const created = ShoppingProfileSchema.parse({
+          id: newId,
+          displayName: imp.name.trim(),
+          relation: "family",
+          demographics: {
+            gender: imp.gender,
+            heightCm: imp.heightCm ?? 168,
+            weightKg: imp.weightKg ?? 60,
+            shoulderCm: imp.shoulderCm,
+            chestCm: imp.chestCm,
+            waistCm: imp.waistCm,
+            hipCm: imp.hipCm,
+            pantsLengthCm: imp.pantsLengthCm,
+            shoeSize: imp.shoeSize,
+            footLengthCm: imp.footLengthCm,
+            bodyType: "从京东尺码中心导入，可在面板补充体型特征",
+          },
+          style: {
+            targetVibe: "待补充风格偏好",
+            existingWardrobe: [],
+            preferredColors: [],
+            avoidStyleTags: [],
+          },
+          laundry: {
+            machineWashOnly: true,
+            usesDryer: false,
+          },
+          categoryRules: {},
+          notes: `已从 ${imp.source.toUpperCase()} 尺码中心导入`,
+        });
+        this.saveProfile(created);
+        createdIds.push(created.id);
+      }
+    }
+
+    return { updatedIds, createdIds };
+  }
 }

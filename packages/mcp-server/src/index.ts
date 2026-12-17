@@ -9,9 +9,8 @@ import {
   CandidateAuditInputSchema,
   CheckoutItemInputSchema,
   formatYuan,
-  loadProfile,
   PlatformSchema,
-  saveProfileAtomic,
+  ProfileStore,
   ShoppingLedger,
   ShoppingProfileSchema,
   solveCheckoutPlan,
@@ -24,12 +23,12 @@ import {
   searchFunnelViaCdp,
   ShoppingCdpClient,
   syncAccountViaCdp,
+  syncJdSizeCenterViaCdp,
 } from "@buylens/browser-cdp";
 
 const DATA_DIR = path.resolve(
   process.env.BUYLENS_DATA_DIR || path.join(process.cwd(), "data"),
 );
-const PROFILE_PATH = path.join(DATA_DIR, "profile.yaml");
 const LEDGER_DB_PATH = path.join(DATA_DIR, "ledger.db");
 const EVIDENCE_DIR = path.join(DATA_DIR, "evidence");
 
@@ -39,6 +38,7 @@ const WORKBENCH_HTML_PATH = path.resolve(
     path.join(import.meta.dirname, "../assets/workbench.html"),
 );
 
+const profileStore = new ProfileStore(DATA_DIR);
 const ledger = new ShoppingLedger(LEDGER_DB_PATH);
 const cdp = new ShoppingCdpClient(process.env.BUYLENS_CDP_URL || "http://127.0.0.1:9333");
 
@@ -253,38 +253,92 @@ server.registerTool(
   },
 );
 
-// 5. shopping_profile
+// 5. shopping_profile (multi-member: self, family, friends + JD Size Center import + visual editor panel)
 server.registerTool(
   "shopping_profile",
   {
-    title: "读写个人购物档案",
+    title: "成员与偏好档案面板",
     description:
-      "Read or update the user's persistent shopping profile (body measurements, shoe size, existing wardrobe, laundry habits, and category hard rules) stored in cache-stable sorted YAML.",
+      "Manage persistent multi-member shopping profiles (self, family, friends — body measurements, shoe size, wardrobe, style preferences, laundry habits, category hard rules) in cache-stable sorted YAML, or import body measurements from JD Size Center. Renders the interactive profile editor panel.",
     inputSchema: {
-      action: z.enum(["get", "update"]),
+      action: z
+        .enum(["get", "list", "set_active", "update", "delete", "import_jd_sizes"])
+        .optional()
+        .default("get"),
+      profileId: z
+        .string()
+        .optional()
+        .describe("Optional member profile ID (defaults to currently active member)"),
       profile: ShoppingProfileSchema.optional().describe(
         "Full validated profile object (required when action is 'update')",
       ),
     },
+    _meta: {
+      ui: { resourceUri: WORKBENCH_APP_URI },
+    },
   },
-  async ({ action, profile }) => {
+  async ({ action, profileId, profile }) => {
     try {
-      if (action === "get") {
-        const loaded = loadProfile(PROFILE_PATH);
-        return jsonResult({ profilePath: PROFILE_PATH, profile: loaded });
-      }
-      if (!profile) {
+      const wrapWithStore = (extra: Record<string, unknown>) => {
+        const { activeProfileId, profiles } = profileStore.listProfiles();
         return jsonResult(
-          { error: "profile object is required when action is 'update'" },
+          {
+            view: "profiles",
+            activeProfileId,
+            profiles,
+            ...extra,
+          },
+          false,
           true,
         );
+      };
+
+      switch (action) {
+        case "get": {
+          const loaded = profileStore.getProfile(profileId);
+          return wrapWithStore({ profile: loaded });
+        }
+        case "list": {
+          return wrapWithStore({});
+        }
+        case "set_active": {
+          if (!profileId) {
+            return jsonResult({ error: "profileId is required for set_active" }, true);
+          }
+          const active = profileStore.setActiveProfileId(profileId);
+          return wrapWithStore({ switched: true, profile: active });
+        }
+        case "update": {
+          if (!profile) {
+            return jsonResult(
+              { error: "profile object is required when action is 'update'" },
+              true,
+            );
+          }
+          const saved = profileStore.saveProfile(profile);
+          return wrapWithStore({ saved: true, profile: saved });
+        }
+        case "delete": {
+          if (!profileId) {
+            return jsonResult({ error: "profileId is required for delete" }, true);
+          }
+          const deleted = profileStore.deleteProfile(profileId);
+          return wrapWithStore({ deleted });
+        }
+        case "import_jd_sizes": {
+          const res = await syncJdSizeCenterViaCdp(cdp);
+          if (res.status !== "OK") {
+            return jsonResult(res as unknown as Record<string, unknown>);
+          }
+          const merged = profileStore.mergeImportedProfiles(res.profiles);
+          return wrapWithStore({
+            imported: res.profiles,
+            merged,
+            elapsedMs: res.elapsedMs,
+            notes: res.notes,
+          });
+        }
       }
-      const saved = saveProfileAtomic(PROFILE_PATH, profile);
-      return jsonResult({
-        saved: true,
-        profilePath: PROFILE_PATH,
-        profile: saved,
-      });
     } catch (err) {
       return jsonResult({ error: String(err) }, true);
     }
@@ -297,21 +351,24 @@ server.registerTool(
   {
     title: "审校候选商品防坑",
     description:
-      "Run deterministic 0-token authenticity, fabric (<15% concept trap), laundry, and flat-lay fit audit with Fail-Closed verdict capping against the user's shopping profile. Optionally saves directly into the cross-store compare ledger.",
+      "Run deterministic 0-token authenticity, fabric (<15% concept trap), laundry, and flat-lay fit audit with Fail-Closed verdict capping against the active (or specified) member's shopping profile. Optionally saves directly into the cross-store compare ledger.",
     inputSchema: {
       candidate: CandidateAuditInputSchema,
+      profileId: z.string().optional().describe("Optional member profile ID to audit against (defaults to active member)"),
       saveToLedger: z.boolean().optional().default(true),
     },
   },
-  async ({ candidate, saveToLedger }) => {
+  async ({ candidate, profileId, saveToLedger }) => {
     try {
-      const profile = loadProfile(PROFILE_PATH);
+      const profile = profileStore.getProfile(profileId);
       const audit = auditCandidate(candidate, profile);
       if (saveToLedger) {
         ledger.upsertCandidate(candidate, audit);
       }
       return jsonResult({
         savedToLedger: saveToLedger,
+        auditedForProfileId: profile.id,
+        auditedForName: profile.displayName,
         netPriceText: formatYuan(candidate.netPriceCents),
         audit,
       });
@@ -487,12 +544,13 @@ server.registerTool(
   },
 );
 
-// App-only helper 1: load workbench groups/candidates/wallets/saved-cart (hidden from LLM -> 0 prompt tokens)
+// App-only helper 1: load workbench groups/candidates/wallets/saved-cart/profiles (hidden from LLM -> 0 prompt tokens)
 server.registerTool(
   "app_workbench_state",
   {
     title: "Workbench State",
-    description: "App-only tool to load compare groups, candidates, wallets, and latest synced cart items.",
+    description:
+      "App-only tool to load compare groups, candidates, wallets, saved cart, and multi-member profiles.",
     inputSchema: {
       compareGroup: z.string().optional(),
       walletPlatform: PlatformSchema.optional(),
@@ -504,6 +562,7 @@ server.registerTool(
   async ({ compareGroup, walletPlatform }) => {
     const groups = ledger.listAllGroups();
     const wallets = ledger.listWallets();
+    const { activeProfileId, profiles } = profileStore.listProfiles();
     const selected = compareGroup || groups[0]?.compareGroup;
     const plat = walletPlatform || wallets[0]?.platform || "taobao";
     const savedCart = ledger.getLatestCart(plat).slice(0, 10);
@@ -511,6 +570,8 @@ server.registerTool(
       {
         groups,
         wallets,
+        activeProfileId,
+        profiles,
         compareGroup: selected,
         candidates: selected ? formatGroupCandidates(selected) : [],
         walletPlatform: plat,
@@ -519,6 +580,126 @@ server.registerTool(
       false,
       true,
     );
+  },
+);
+
+// App-only helper 3: save or create a member profile from the UI form
+server.registerTool(
+  "app_save_profile",
+  {
+    title: "Save Member Profile",
+    description: "App-only tool to create or update a self/family/friend profile.",
+    inputSchema: {
+      profile: ShoppingProfileSchema,
+      setActive: z.boolean().optional().default(false),
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+  },
+  async ({ profile, setActive }) => {
+    try {
+      const saved = profileStore.saveProfile(profile);
+      if (setActive) {
+        profileStore.setActiveProfileId(saved.id);
+      }
+      const { activeProfileId, profiles } = profileStore.listProfiles();
+      return jsonResult({ saved: true, profile: saved, activeProfileId, profiles }, false, true);
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// App-only helper 4: switch active member profile from the UI
+server.registerTool(
+  "app_set_active_profile",
+  {
+    title: "Set Active Member Profile",
+    description: "App-only tool to switch the active member profile.",
+    inputSchema: {
+      profileId: z.string().min(1),
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+  },
+  async ({ profileId }) => {
+    try {
+      const active = profileStore.setActiveProfileId(profileId);
+      const { activeProfileId, profiles } = profileStore.listProfiles();
+      return jsonResult({ active, activeProfileId, profiles }, false, true);
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// App-only helper 5: delete a non-primary member profile from the UI
+server.registerTool(
+  "app_delete_profile",
+  {
+    title: "Delete Member Profile",
+    description: "App-only tool to delete a family/friend profile.",
+    inputSchema: {
+      profileId: z.string().min(1),
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+  },
+  async ({ profileId }) => {
+    try {
+      const deleted = profileStore.deleteProfile(profileId);
+      const { activeProfileId, profiles } = profileStore.listProfiles();
+      return jsonResult({ deleted, activeProfileId, profiles }, false, true);
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
+  },
+);
+
+// App-only helper 6: one-click import body sizes from JD Size Center via CDP
+server.registerTool(
+  "app_import_jd_sizes",
+  {
+    title: "Import JD Size Center",
+    description: "App-only tool to import self/family body measurements from JD Size Center.",
+    inputSchema: {},
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+  },
+  async () => {
+    try {
+      const res = await syncJdSizeCenterViaCdp(cdp);
+      if (res.status !== "OK") {
+        return jsonResult(
+          {
+            status: res.status,
+            error: res.humanActionRequired || "京东需要登录验证，请先在购物 Chrome 登录。",
+          },
+          true,
+        );
+      }
+      const merged = profileStore.mergeImportedProfiles(res.profiles);
+      const { activeProfileId, profiles } = profileStore.listProfiles();
+      return jsonResult(
+        {
+          status: "OK",
+          imported: res.profiles,
+          merged,
+          notes: res.notes,
+          elapsedMs: res.elapsedMs,
+          activeProfileId,
+          profiles,
+        },
+        false,
+        true,
+      );
+    } catch (err) {
+      return jsonResult({ error: String(err) }, true);
+    }
   },
 );
 
