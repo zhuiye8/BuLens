@@ -148,38 +148,77 @@ export interface SolveCheckoutPlanRequest {
   maxSubOrders?: number;
 }
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+function buildShanghaiTimestamp(
+  yStr: string,
+  mStr: string,
+  dStr: string,
+  hhStr: string,
+  mmStr: string,
+  ssStr: string,
+): number | null {
+  const y = Number.parseInt(yStr, 10);
+  const m = Number.parseInt(mStr, 10);
+  const d = Number.parseInt(dStr, 10);
+  const hh = Number.parseInt(hhStr, 10);
+  const mm = Number.parseInt(mmStr, 10);
+  const ss = Number.parseInt(ssStr, 10);
+  if (!isValidCalendarDate(y, m, d) || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
+    return null;
+  }
+  const iso = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}+08:00`;
+  const ts = Date.parse(iso);
+  return Number.isNaN(ts) ? null : ts;
+}
+
 /**
  * Parses voucher expiry timestamps cleanly in Asia/Shanghai (+08:00) when no offset is present.
- * Date-only strings like "2026-12-18" map to end-of-day "2026-12-18T23:59:59+08:00"
- * so valid same-day JD coupons are never prematurely treated as expired.
+ * Supports both `-` and `/` date separators, validates real calendar dates (rejects Feb 31),
+ * and maps date-only strings like "2026-12-18" to end-of-day "2026-12-18T23:59:59+08:00".
  */
 export function parseExpiryTimestamp(expiresAt?: string): number | null {
   if (!expiresAt) return null;
   const s = expiresAt.trim();
   if (!s) return null;
-  // Already ISO with timezone (Z or +/-HH:MM)
-  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(s)) {
+  // Already ISO with timezone (Z or +/-HH:MM or +/-HHMM)
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const isoDate = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (
+      isoDate &&
+      !isValidCalendarDate(
+        Number.parseInt(isoDate[1]!, 10),
+        Number.parseInt(isoDate[2]!, 10),
+        Number.parseInt(isoDate[3]!, 10),
+      )
+    ) {
+      return null;
+    }
     const ts = Date.parse(s);
     return Number.isNaN(ts) ? null : ts;
   }
-  // Date only: YYYY-MM-DD
-  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) {
-    const [y, m, d] = s.split("-");
-    const iso = `${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}T23:59:59+08:00`;
-    const ts = Date.parse(iso);
-    return Number.isNaN(ts) ? null : ts;
+  // Date only: YYYY-MM-DD or YYYY/MM/DD
+  const dateOnly = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (dateOnly) {
+    return buildShanghaiTimestamp(dateOnly[1]!, dateOnly[2]!, dateOnly[3]!, "23", "59", "59");
   }
-  // Date + HH:mm or HH:mm:ss without timezone
+  // Date + HH:mm or HH:mm:ss without timezone (supports `-` and `/`)
   const dtMatch = s.match(
-    /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/,
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/,
   );
   if (dtMatch) {
     const [, y, m, d, hh, mm, ss] = dtMatch;
-    const iso = `${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}T${hh!.padStart(2, "0")}:${mm}:${ss ?? "59"}+08:00`;
-    const ts = Date.parse(iso);
-    return Number.isNaN(ts) ? null : ts;
+    return buildShanghaiTimestamp(y!, m!, d!, hh!, mm!, ss ?? "59");
   }
-  const fallback = Date.parse(s.replace(" ", "T"));
+  const fallback = Date.parse(s);
   return Number.isNaN(fallback) ? null : fallback;
 }
 
@@ -209,17 +248,10 @@ interface ItemLayerCalc {
   grossCents: Cents;
   storeDeductionCents: Cents;
   postStoreCents: Cents;
-  memberDiscountCents: Cents;
-  afterMemberCents: Cents;
-  cashSubsidyCents: Cents;
-  coinDiscountCents: Cents;
   shippingCents: Cents;
 }
 
-function computeSubOrderItemLayers(
-  items: CheckoutItemInput[],
-  wallet: WalletSnapshot,
-): ItemLayerCalc[] {
+function computeSubOrderItemLayers(items: CheckoutItemInput[]): ItemLayerCalc[] {
   // Step 1: per-item store instant discounts
   const initial = items.map((item) => {
     const grossCents = item.listedPriceCents * item.qty;
@@ -229,24 +261,28 @@ function computeSubOrderItemLayers(
     return { item, grossCents, baseStoreDed, afterInitialStore };
   });
 
-  // Step 2: pool same-store items for shared store coupons (e.g. two ¥150 items sharing 满299-30)
+  // Step 2: pool ALL same-platform + same-shop items for shared store coupons (even if only one item declares the coupon)
   const extraStoreCouponByIdx = new Array<Cents>(items.length).fill(0);
   const byShop = new Map<string, number[]>();
   for (let i = 0; i < initial.length; i++) {
     const it = initial[i]!.item;
-    if (it.storeCouponCents <= 0) continue;
-    const key = it.shopName ? it.shopName.trim().toLowerCase() : `__item_${i}`;
+    const normalizedShop = it.shopName.trim().toLowerCase();
+    const key = normalizedShop ? `${it.platform}::${normalizedShop}` : `__item_${i}`;
     const list = byShop.get(key) ?? [];
     list.push(i);
     byShop.set(key, list);
   }
   for (const idxs of byShop.values()) {
     const shopSubtotal = idxs.reduce((acc, idx) => acc + initial[idx]!.afterInitialStore, 0);
-    // Pick the best eligible store coupon declared on items in this shop
+    // Pick the best eligible store coupon declared on any item in this shop
     let bestCoupon = 0;
     for (const idx of idxs) {
       const it = initial[idx]!.item;
-      if (shopSubtotal >= it.storeCouponMinSpendCents && it.storeCouponCents > bestCoupon) {
+      if (
+        it.storeCouponCents > 0 &&
+        shopSubtotal >= it.storeCouponMinSpendCents &&
+        it.storeCouponCents > bestCoupon
+      ) {
         bestCoupon = it.storeCouponCents;
       }
     }
@@ -263,29 +299,56 @@ function computeSubOrderItemLayers(
   return initial.map((row, i) => {
     const storeDeductionCents = row.baseStoreDed + (extraStoreCouponByIdx[i] ?? 0);
     const postStoreCents = Math.max(0, row.grossCents - storeDeductionCents);
-    const memberRate =
-      row.item.memberDiscountEligible && wallet.memberDiscountRate < 1
-        ? wallet.memberDiscountRate
-        : 1;
-    const { afterCents: afterMemberCents, discountCents: memberDiscountCents } =
-      applyMemberRate(postStoreCents, memberRate);
-
-    const cashSubsidyCents = Math.min(afterMemberCents, row.item.cashSubsidyCents);
-    const afterCash = afterMemberCents - cashSubsidyCents;
-    const coinDiscountCents = Math.min(afterCash, row.item.coinDiscountCents);
-
     return {
       item: row.item,
       grossCents: row.grossCents,
       storeDeductionCents,
       postStoreCents,
-      memberDiscountCents,
-      afterMemberCents,
-      cashSubsidyCents,
-      coinDiscountCents,
       shippingCents: row.item.shippingCents,
     };
   });
+}
+
+/**
+ * Iteratively allocates `totalCents` proportionally across `weights` while strictly respecting
+ * per-item `caps` (`0 <= alloc[i] <= caps[i]`, `alloc[i] === 0` when `weights[i] <= 0`).
+ * Guarantees `sum(alloc) === Math.min(totalCents, sum(eligible caps))` with zero clamping loss.
+ */
+function allocateVoucherCapped(
+  totalCents: Cents,
+  weights: readonly Cents[],
+  caps: readonly Cents[],
+): { appliedCents: Cents; perItem: Cents[] } {
+  const n = weights.length;
+  const alloc = new Array<Cents>(n).fill(0);
+  if (totalCents <= 0 || n === 0) return { appliedCents: 0, perItem: alloc };
+
+  const activeWeights = weights.map((w, i) => (w > 0 && (caps[i] ?? 0) > 0 ? w : 0));
+  const maxEligible = activeWeights.reduce((acc, w, i) => (w > 0 ? acc + (caps[i] ?? 0) : acc), 0);
+  let remaining = Math.min(totalCents, maxEligible);
+  const target = remaining;
+
+  while (remaining > 0) {
+    const hasActive = activeWeights.some((w) => w > 0);
+    if (!hasActive) break;
+    const step = allocateProportionally(remaining, activeWeights);
+    let distributed = 0;
+    for (let i = 0; i < n; i++) {
+      const share = step[i] ?? 0;
+      if (share <= 0) continue;
+      const room = Math.max(0, (caps[i] ?? 0) - (alloc[i] ?? 0));
+      const give = Math.min(share, room);
+      alloc[i] = (alloc[i] ?? 0) + give;
+      distributed += give;
+      if ((alloc[i] ?? 0) >= (caps[i] ?? 0)) {
+        activeWeights[i] = 0;
+      }
+    }
+    if (distributed <= 0) break;
+    remaining -= distributed;
+  }
+
+  return { appliedCents: target - remaining, perItem: alloc };
 }
 
 function computeCrossStoreDiscount(
@@ -337,6 +400,11 @@ function computeVoucherDiscountForBase(voucher: Voucher, eligibleBaseCents: Cent
   return voucher.discountCents;
 }
 
+export interface EvaluateSubOrderOptions {
+  disableNonRepeatableCrossStore?: boolean;
+  now?: Date;
+}
+
 export function evaluateSubOrder(
   items: CheckoutItemInput[],
   wallet: WalletSnapshot,
@@ -344,15 +412,20 @@ export function evaluateSubOrder(
   thresholdMode: ThresholdBaselineMode,
   orderIndex: number,
   allAvailableVouchers: Voucher[],
+  options: EvaluateSubOrderOptions = {},
 ): SolvedSubOrder {
-  const calcs = computeSubOrderItemLayers(items, wallet);
+  const calcs = computeSubOrderItemLayers(items);
   const grossCents = calcs.reduce((a, c) => a + c.grossCents, 0);
   const totalStoreDed = calcs.reduce((a, c) => a + c.storeDeductionCents, 0);
   const postStoreCents = calcs.reduce((a, c) => a + c.postStoreCents, 0);
   const mutexNotes: string[] = [];
 
+  const eligibleCrossPromos = options.disableNonRepeatableCrossStore
+    ? wallet.crossStorePromos.filter((p) => p.repeatable)
+    : wallet.crossStorePromos;
+
   // Determine whether cross-store promo or member discount must be waived when evaluating a mutually exclusive voucher (e.g. JD PLUS 超级补贴 vs PLUS 95折, or JD 5折东券 vs 满减)
-  const rawCross = computeCrossStoreDiscount(calcs, wallet.crossStorePromos);
+  const rawCross = computeCrossStoreDiscount(calcs, eligibleCrossPromos);
   const waiveCrossForVoucher =
     Boolean(voucher && voucher.enabled && !voucher.stackableWithCrossStore && rawCross.discountCents > 0);
   const cross = waiveCrossForVoucher
@@ -409,6 +482,7 @@ export function evaluateSubOrder(
 
   let appliedVoucherCents = 0;
   let voucherPerItem: Cents[] = calcs.map(() => 0);
+  let appliedWeights: Cents[] = calcs.map(() => 0);
   let appliedVoucherInfo: SolvedSubOrder["appliedVoucher"];
   let voucherBaseCents = genericEligibleBase;
 
@@ -416,19 +490,33 @@ export function evaluateSubOrder(
     const weights = computeEligibleWeights(voucher);
     voucherBaseCents = weights.reduce((a, b) => a + b, 0);
 
-    if (voucherBaseCents >= voucher.minSpendCents) {
-      const payableBeforeVoucher = calcs.reduce((acc, _c, i) => {
-        const rem = Math.max(
+    if (voucherBaseCents < voucher.minSpendCents) {
+      // Mutex voucher did not meet threshold -> do not leave member/cross-store wrongly stripped
+      if (waiveCrossForVoucher || waiveMemberForVoucher) {
+        return evaluateSubOrder(
+          items,
+          wallet,
+          null,
+          thresholdMode,
+          orderIndex,
+          allAvailableVouchers,
+          options,
+        );
+      }
+    } else {
+      const perItemPayableCaps = calcs.map((_c, i) =>
+        Math.max(
           0,
           (adjustedAfterMember[i] ?? 0) -
             (cashSubsidies[i] ?? 0) -
             (coinDiscounts[i] ?? 0),
-        );
-        return acc + rem;
-      }, 0);
+        ),
+      );
       const nominalVoucherDisc = computeVoucherDiscountForBase(voucher, voucherBaseCents);
-      appliedVoucherCents = Math.min(payableBeforeVoucher, nominalVoucherDisc);
-      voucherPerItem = allocateProportionally(appliedVoucherCents, weights);
+      const cappedAlloc = allocateVoucherCapped(nominalVoucherDisc, weights, perItemPayableCaps);
+      appliedVoucherCents = cappedAlloc.appliedCents;
+      voucherPerItem = cappedAlloc.perItem;
+      appliedWeights = weights;
       if (waiveMemberForVoucher && calcs.some((c) => c.item.memberDiscountEligible)) {
         mutexNotes.push(
           `互斥择优：已放弃 ${wallet.membership.toUpperCase()} 折扣，改用「${voucher.name}」（立省 ${formatYuan(appliedVoucherCents)}）。`,
@@ -519,9 +607,10 @@ export function evaluateSubOrder(
       c.postStoreCents - crossShare - memberShare - cashShare - coinShare - voucherShare,
     );
 
-    const remainingBaseIfReturned = Math.max(0, voucherBaseCents - (adjustedAfterMember[i] ?? 0));
+    const remainingBaseIfReturned = Math.max(0, voucherBaseCents - (appliedWeights[i] ?? 0));
     const thresholdBroken =
       Boolean(voucher && appliedVoucherCents > 0) &&
+      (appliedWeights[i] ?? 0) > 0 &&
       remainingBaseIfReturned < (voucher?.minSpendCents ?? 0);
 
     let returnNote =
@@ -574,10 +663,11 @@ export function evaluateSubOrder(
   const payTotalCents = netItemsPay + shippingCents;
   const totalDiscountCents = Math.max(0, grossCents - netItemsPay);
 
-  // Gap hints to higher vouchers (supports both fixed & percentage vouchers)
+  // Gap hints to higher vouchers (supports both fixed & percentage vouchers; excludes expired vouchers)
   const gapHints: VoucherGapHint[] = [];
   for (const v of allAvailableVouchers) {
     if (!v.enabled) continue;
+    if (options.now && isVoucherExpired(v, options.now)) continue;
     const w = computeEligibleWeights(v).reduce((a, b) => a + b, 0);
     if (w <= 0 || w >= v.minSpendCents) continue;
     const unlockedNominalDisc = computeVoucherDiscountForBase(v, v.minSpendCents);
@@ -626,14 +716,23 @@ export function evaluateSubOrder(
   };
 }
 
-/** Expands voucher quantities into discrete voucher instances (capped for safety). */
-function expandVouchers(vouchers: Voucher[], now: Date): Voucher[] {
-  const out: Voucher[] = [];
+interface ExpandedVoucher extends Voucher {
+  baseId: string;
+}
+
+/** Expands voucher quantities into discrete voucher instances (capped for safety), preserving baseId for memoization & symmetry breaking. */
+function expandVouchers(vouchers: Voucher[], now: Date): ExpandedVoucher[] {
+  const out: ExpandedVoucher[] = [];
   for (const v of vouchers) {
     if (!v.enabled || isVoucherExpired(v, now)) continue;
     const qty = Math.min(v.quantity, 4);
     for (let k = 0; k < qty; k++) {
-      out.push({ ...v, id: qty > 1 ? `${v.id}#${k + 1}` : v.id, quantity: 1 });
+      out.push({
+        ...v,
+        id: qty > 1 ? `${v.id}#${k + 1}` : v.id,
+        baseId: v.id,
+        quantity: 1,
+      });
     }
   }
   return out;
@@ -642,10 +741,11 @@ function expandVouchers(vouchers: Voucher[], now: Date): Voucher[] {
 function pickBestSingleVoucherForGroup(
   items: CheckoutItemInput[],
   wallet: WalletSnapshot,
-  available: Voucher[],
+  available: ExpandedVoucher[],
   thresholdMode: ThresholdBaselineMode,
   orderIndex: number,
   allVouchers: Voucher[],
+  now: Date,
 ): { subOrder: SolvedSubOrder; usedVoucherIdx: number } {
   let bestOrder = evaluateSubOrder(
     items,
@@ -654,11 +754,15 @@ function pickBestSingleVoucherForGroup(
     thresholdMode,
     orderIndex,
     allVouchers,
+    { now },
   );
   let bestIdx = -1;
+  const seenBaseIds = new Set<string>();
 
   for (let i = 0; i < available.length; i++) {
     const v = available[i]!;
+    if (seenBaseIds.has(v.baseId)) continue;
+    seenBaseIds.add(v.baseId);
     const candidate = evaluateSubOrder(
       items,
       wallet,
@@ -666,6 +770,7 @@ function pickBestSingleVoucherForGroup(
       thresholdMode,
       orderIndex,
       allVouchers,
+      { now },
     );
     if (candidate.payTotalCents < bestOrder.payTotalCents) {
       bestOrder = candidate;
@@ -705,67 +810,167 @@ function generatePartitions<T>(items: T[], maxGroups: number): T[][][] {
   return results;
 }
 
-/** Assigns distinct vouchers optimally to a fixed list of item groups using a shared subset memo cache. */
+function usesNonRepeatableCrossStore(order: SolvedSubOrder, nonRepPromoNames: Set<string>): boolean {
+  if (nonRepPromoNames.size === 0) return false;
+  return order.appliedPromos.some(
+    (p) => p.layer === "cross_store" && nonRepPromoNames.has(p.name),
+  );
+}
+
+/** Assigns distinct vouchers optimally to a fixed list of item groups using bitmask+baseId memo, symmetry breaking, and branch-and-bound. */
 function assignVouchersToPartition(
   groups: CheckoutItemInput[][],
+  itemIndexMap: Map<CheckoutItemInput, number>,
   wallet: WalletSnapshot,
-  voucherPool: Voucher[],
+  voucherPool: ExpandedVoucher[],
   thresholdMode: ThresholdBaselineMode,
   allVouchers: Voucher[],
+  now: Date,
   memo: Map<string, SolvedSubOrder>,
+  upperBoundPay: Cents,
+  nonRepPromoNames: Set<string>,
 ): { totalPayCents: Cents; subOrders: SolvedSubOrder[] } {
   const m = groups.length;
   const k = voucherPool.length;
+  const hasNonRepCross = nonRepPromoNames.size > 0;
 
-  const evalCached = (group: CheckoutItemInput[], v: Voucher | null, gi: number): SolvedSubOrder => {
-    const key = `${group.map((x) => x.id).join(",")}::${v ? v.id : "_none_"}`;
-    const cached = memo.get(key);
-    if (cached) {
-      return cached.orderIndex === gi + 1 ? cached : { ...cached, orderIndex: gi + 1 };
+  const groupMasks = groups.map((g) => {
+    let mask = 0;
+    for (const item of g) {
+      const idx = itemIndexMap.get(item);
+      if (idx !== undefined) mask |= 1 << idx;
     }
-    const computed = evaluateSubOrder(group, wallet, v, thresholdMode, gi + 1, allVouchers);
-    memo.set(key, computed);
-    return computed;
+    return mask;
+  });
+
+  const evalCached = (
+    group: CheckoutItemInput[],
+    mask: number,
+    v: ExpandedVoucher | null,
+    gi: number,
+    disableNonRep: boolean,
+  ): SolvedSubOrder => {
+    const key = `${mask}::${v ? v.baseId : "_none_"}::${disableNonRep ? 1 : 0}`;
+    let cached = memo.get(key);
+    if (!cached) {
+      cached = evaluateSubOrder(group, wallet, v, thresholdMode, gi + 1, allVouchers, {
+        disableNonRepeatableCrossStore: disableNonRep,
+        now,
+      });
+      memo.set(key, cached);
+    }
+    const needsIdPatch = Boolean(v && cached.appliedVoucher && cached.appliedVoucher.id !== v.id);
+    if (cached.orderIndex === gi + 1 && !needsIdPatch) {
+      return cached;
+    }
+    return {
+      ...cached,
+      orderIndex: gi + 1,
+      appliedVoucher:
+        needsIdPatch && cached.appliedVoucher && v
+          ? { ...cached.appliedVoucher, id: v.id }
+          : cached.appliedVoucher,
+    };
   };
 
-  const noVoucherOrders = groups.map((g, gi) => evalCached(g, null, gi));
-  const withVoucherOrders: Array<Array<SolvedSubOrder | null>> = groups.map((g, gi) =>
-    voucherPool.map((v) => {
-      const ord = evalCached(g, v, gi);
-      return ord.appliedVoucher ? ord : null;
-    }),
-  );
+  // Evaluate candidate orders for each group under mode 0 (allow non-repeatable cross-store) and mode 1 (disabled)
+  const buildModeTables = (disableNonRep: boolean) => {
+    const noVoucher = groups.map((g, gi) => evalCached(g, groupMasks[gi]!, null, gi, disableNonRep));
+    const withVoucher: Array<Array<SolvedSubOrder | null>> = groups.map((g, gi) =>
+      voucherPool.map((v) => {
+        const ord = evalCached(g, groupMasks[gi]!, v, gi, disableNonRep);
+        return ord.appliedVoucher ? ord : null;
+      }),
+    );
+    return { noVoucher, withVoucher };
+  };
 
-  let bestPay = Number.MAX_SAFE_INTEGER;
-  let bestChosen: SolvedSubOrder[] = noVoucherOrders;
+  const modeAllowed = buildModeTables(false);
+  const modeDisabled = hasNonRepCross ? buildModeTables(true) : modeAllowed;
+
+  // Compute per-group minimum possible pay for branch-and-bound suffix lower bounds
+  // Must include BOTH modeAllowed and modeDisabled when hasNonRepCross is true so the bound is always admissible
+  const suffixMinPay = new Array<Cents>(m + 1).fill(0);
+  for (let gi = m - 1; gi >= 0; gi--) {
+    let minGroupPay = modeAllowed.noVoucher[gi]!.payTotalCents;
+    if (hasNonRepCross && modeDisabled.noVoucher[gi]!.payTotalCents < minGroupPay) {
+      minGroupPay = modeDisabled.noVoucher[gi]!.payTotalCents;
+    }
+    for (let vi = 0; vi < k; vi++) {
+      const ord = modeAllowed.withVoucher[gi]?.[vi];
+      if (ord && ord.payTotalCents < minGroupPay) {
+        minGroupPay = ord.payTotalCents;
+      }
+      if (hasNonRepCross) {
+        const disabledOrd = modeDisabled.withVoucher[gi]?.[vi];
+        if (disabledOrd && disabledOrd.payTotalCents < minGroupPay) {
+          minGroupPay = disabledOrd.payTotalCents;
+        }
+      }
+    }
+    suffixMinPay[gi] = minGroupPay + suffixMinPay[gi + 1]!;
+  }
+
+  let bestPay = upperBoundPay;
+  let bestChosen: SolvedSubOrder[] = modeAllowed.noVoucher;
+  let foundBetter = false;
   const used = new Array<boolean>(k).fill(false);
   const chosen: SolvedSubOrder[] = new Array<SolvedSubOrder>(m);
 
-  function search(gi: number, accPay: Cents): void {
-    if (accPay >= bestPay) return;
+  function tryOrder(gi: number, accPay: Cents, ord: SolvedSubOrder, nonRepUsed: boolean): void {
+    const nextPay = accPay + ord.payTotalCents;
+    if (nextPay + suffixMinPay[gi + 1]! >= bestPay) return;
+    chosen[gi] = ord;
+    const triggeredNonRep = !nonRepUsed && usesNonRepeatableCrossStore(ord, nonRepPromoNames);
+    search(gi + 1, nextPay, nonRepUsed || triggeredNonRep);
+  }
+
+  function search(gi: number, accPay: Cents, nonRepUsed: boolean): void {
+    if (accPay + suffixMinPay[gi]! >= bestPay) return;
     if (gi === m) {
       bestPay = accPay;
       bestChosen = [...chosen];
+      foundBetter = true;
       return;
     }
-    // Option A: try each eligible unused voucher
+
+    const table = nonRepUsed ? modeDisabled : modeAllowed;
+    const triedBaseIds = new Set<string>();
+
+    // Option A: try each eligible unused voucher (deduplicated by baseId at this depth)
     for (let vi = 0; vi < k; vi++) {
       if (used[vi]) continue;
-      const ord = withVoucherOrders[gi]?.[vi];
-      if (!ord) continue;
+      const v = voucherPool[vi]!;
+      if (triedBaseIds.has(v.baseId)) continue;
+      const ord = table.withVoucher[gi]?.[vi] ?? null;
+      const deferredOrd =
+        !nonRepUsed && hasNonRepCross ? (modeDisabled.withVoucher[gi]?.[vi] ?? null) : null;
+      const shouldTryDeferred = Boolean(
+        deferredOrd && (!ord || usesNonRepeatableCrossStore(ord, nonRepPromoNames)),
+      );
+      if (!ord && !shouldTryDeferred) continue;
+      triedBaseIds.add(v.baseId);
       used[vi] = true;
-      chosen[gi] = ord;
-      search(gi + 1, accPay + ord.payTotalCents);
+      if (ord) {
+        tryOrder(gi, accPay, ord, nonRepUsed);
+      }
+      if (shouldTryDeferred && deferredOrd) {
+        tryOrder(gi, accPay, deferredOrd, false);
+      }
       used[vi] = false;
     }
+
     // Option B: no voucher for this group
-    const base = noVoucherOrders[gi]!;
-    chosen[gi] = base;
-    search(gi + 1, accPay + base.payTotalCents);
+    const base = table.noVoucher[gi]!;
+    tryOrder(gi, accPay, base, nonRepUsed);
+    if (!nonRepUsed && hasNonRepCross && usesNonRepeatableCrossStore(base, nonRepPromoNames)) {
+      const deferredBase = modeDisabled.noVoucher[gi]!;
+      tryOrder(gi, accPay, deferredBase, false);
+    }
   }
 
-  search(0, 0);
-  return { totalPayCents: bestPay, subOrders: bestChosen };
+  search(0, 0, false);
+  return { totalPayCents: foundBetter ? bestPay : Number.MAX_SAFE_INTEGER, subOrders: bestChosen };
 }
 
 function solveCore(
@@ -780,17 +985,26 @@ function solveCore(
   bestSubOrders: SolvedSubOrder[];
   bestTotalPayCents: Cents;
 } {
-  const activeVouchers = expandVouchers(wallet.vouchers, now);
+  const nonExpiredBaseVouchers = wallet.vouchers.filter(
+    (v) => v.enabled && !isVoucherExpired(v, now),
+  );
+  const activeVouchers = expandVouchers(nonExpiredBaseVouchers, now);
   const { subOrder: singleOrder } = pickBestSingleVoucherForGroup(
     items,
     wallet,
     activeVouchers,
     thresholdMode,
     1,
-    wallet.vouchers,
+    nonExpiredBaseVouchers,
+    now,
   );
 
-  if (!allowSplitOrders || items.length <= 1 || activeVouchers.length <= 1) {
+  // Allow splitting when >= 2 vouchers OR a single voucher is mutually exclusive with member/cross-store
+  const canBenefitFromSplit =
+    activeVouchers.length > 1 ||
+    activeVouchers.some((v) => !v.stackableWithMember || !v.stackableWithCrossStore);
+
+  if (!allowSplitOrders || items.length <= 1 || !canBenefitFromSplit) {
     return {
       singleOrder,
       bestSubOrders: [singleOrder],
@@ -805,6 +1019,10 @@ function solveCore(
     activeVouchers.length + 1,
   );
   const partitions = generatePartitions(items, effectiveMaxGroups);
+  const itemIndexMap = new Map<CheckoutItemInput, number>(items.map((it, idx) => [it, idx]));
+  const nonRepPromoNames = new Set(
+    wallet.crossStorePromos.filter((p) => p.enabled && !p.repeatable).map((p) => p.name),
+  );
 
   let bestTotalPayCents = singleOrder.payTotalCents;
   let bestSubOrders: SolvedSubOrder[] = [singleOrder];
@@ -812,13 +1030,20 @@ function solveCore(
 
   for (const partition of partitions) {
     if (partition.length === 1) continue;
+    // Allow matching bestTotalPayCents only if partition has strictly fewer sub-orders than current best
+    const upperBound =
+      partition.length < bestSubOrders.length ? bestTotalPayCents + 1 : bestTotalPayCents;
     const { totalPayCents, subOrders } = assignVouchersToPartition(
       partition,
+      itemIndexMap,
       wallet,
       activeVouchers,
       thresholdMode,
-      wallet.vouchers,
+      nonExpiredBaseVouchers,
+      now,
       subsetMemo,
+      upperBound,
+      nonRepPromoNames,
     );
     // Prefer lower pay; tie-break by fewer orders
     if (
@@ -931,7 +1156,12 @@ export function solveCheckoutPlan(
         fillerSuggestions.push({
           fillerItemId: filler.id,
           fillerTitle: filler.title,
-          fillerPriceCents: filler.listedPriceCents - filler.storeDiscountCents,
+          fillerPriceCents: Math.max(
+            0,
+            filler.listedPriceCents * filler.qty -
+              filler.storeDiscountCents -
+              filler.officialInstantOffCents,
+          ),
           unlockedVoucherName: unlocked,
           extraVoucherSaveCents: extraVoucherSave,
           extraVoucherSaveText: formatYuan(extraVoucherSave),

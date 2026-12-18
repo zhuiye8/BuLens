@@ -37,9 +37,32 @@ export interface NavigateOptions {
 }
 
 export function guessPlatformFromUrl(url: string): "taobao" | "tmall" | "jd" | "other" {
-  if (/tmall\.com|tmall\.hk/i.test(url)) return "tmall";
-  if (/taobao\.com/i.test(url)) return "taobao";
-  if (/jd\.com|jd\.hk|yiyaojd\.com/i.test(url)) return "jd";
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+    if (
+      host === "tmall.com" ||
+      host.endsWith(".tmall.com") ||
+      host === "tmall.hk" ||
+      host.endsWith(".tmall.hk")
+    ) {
+      return "tmall";
+    }
+    if (host === "taobao.com" || host.endsWith(".taobao.com")) {
+      return "taobao";
+    }
+    if (
+      host === "jd.com" ||
+      host.endsWith(".jd.com") ||
+      host === "jd.hk" ||
+      host.endsWith(".jd.hk") ||
+      host === "yiyaojd.com" ||
+      host.endsWith(".yiyaojd.com")
+    ) {
+      return "jd";
+    }
+  } catch {
+    // invalid URL -> "other"
+  }
   return "other";
 }
 
@@ -47,6 +70,7 @@ export class ShoppingCdpClient {
   readonly cdpUrl: string;
   readonly budget: SessionBudgetGuard;
   private readonly mutex = new AsyncMutex();
+  private readonly guardedPages = new WeakSet<Page>();
   private cachedBrowser: Browser | null = null;
   private cachedVersion: string | undefined;
 
@@ -95,11 +119,13 @@ export class ShoppingCdpClient {
   }
 
   async dispose(): Promise<void> {
-    const b = this.cachedBrowser;
-    this.cachedBrowser = null;
-    if (b) {
-      await b.close().catch(() => {});
-    }
+    await this.mutex.runExclusive(async () => {
+      const b = this.cachedBrowser;
+      this.cachedBrowser = null;
+      if (b) {
+        await b.close().catch(() => {});
+      }
+    });
   }
 
   async checkStatus(): Promise<BrowserStatusReport> {
@@ -151,10 +177,69 @@ export class ShoppingCdpClient {
     fn: (context: BrowserContext) => Promise<T>,
   ): Promise<T> {
     return this.mutex.runExclusive(async () => {
-      const browser = await this.ensureConnectedBrowser();
-      const context = browser.contexts()[0] ?? (await browser.newContext());
-      return await fn(context);
+      let browser = await this.ensureConnectedBrowser();
+      let context = browser.contexts()[0];
+      if (!context) {
+        if (this.cachedBrowser === browser) {
+          this.cachedBrowser = null;
+        }
+        await browser.close().catch(() => {});
+        browser = await this.ensureConnectedBrowser();
+        context = browser.contexts()[0];
+      }
+      if (!context) {
+        throw new Error(
+          `Shopping Chrome at ${this.cdpUrl} has no active persistent browser context. Re-launch it with: powershell -ExecutionPolicy Bypass -File scripts/launch-shopping-chrome.ps1`,
+        );
+      }
+      try {
+        return await fn(context);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          /Target page, context or browser has been closed|Connection closed|browser has been closed/i.test(
+            msg,
+          ) &&
+          this.cachedBrowser === browser
+        ) {
+          this.cachedBrowser = null;
+        }
+        throw err;
+      }
     });
+  }
+
+  /**
+   * Installs a pre-request main-frame navigation guard (blocking checkout/off-platform HTTP 30x redirects
+   * before requests leave Chrome) and optional heavy-media blocking on temporary working tabs.
+   */
+  private async attachNavigationGuard(page: Page, blockHeavyMedia: boolean): Promise<void> {
+    if (this.guardedPages.has(page)) return;
+    if (typeof (page as Partial<Page>).route !== "function") return;
+    this.guardedPages.add(page);
+    await page
+      .route("**/*", (route) => {
+        const req = route.request();
+        if (req.isNavigationRequest() && req.frame() === page.mainFrame()) {
+          const targetUrl = req.url();
+          if (targetUrl !== "about:blank") {
+            try {
+              assertSafeNavigationUrl(targetUrl);
+              assertPlatformUrl(targetUrl, { allowShorteners: true });
+            } catch {
+              return route.abort("blockedbyclient").catch(() => {});
+            }
+          }
+        }
+        if (blockHeavyMedia) {
+          const type = req.resourceType();
+          if (type === "media" || type === "font") {
+            return route.abort().catch(() => {});
+          }
+        }
+        return route.continue().catch(() => {});
+      })
+      .catch(() => {});
   }
 
   async openWorkingPage(
@@ -162,19 +247,31 @@ export class ShoppingCdpClient {
     blockHeavyMedia = true,
   ): Promise<Page> {
     const page = await context.newPage();
-    if (blockHeavyMedia) {
-      // Abort heavy auto-playing videos and web fonts on temporary scraping tabs (never blocks images/scripts/XHR)
-      await page
-        .route("**/*", (route) => {
-          const type = route.request().resourceType();
-          if (type === "media" || type === "font") {
-            return route.abort();
-          }
-          return route.continue();
-        })
-        .catch(() => {});
-    }
+    await this.attachNavigationGuard(page, blockHeavyMedia);
     return page;
+  }
+
+  /** Cleanly unroutes and closes a temporary scraping tab without dangling route rejections. */
+  async closeWorkingPage(page: Page): Promise<void> {
+    this.guardedPages.delete(page);
+    if (typeof (page as Partial<Page>).unrouteAll === "function") {
+      await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+    }
+    await page.close().catch(() => {});
+  }
+
+  /**
+   * Keeps a tab open for manual human login / CAPTCHA resolution:
+   * unroutes media/font/request interception so slider/login assets render cleanly, and brings the tab to front.
+   */
+  async releaseWorkingPageForHuman(page: Page): Promise<void> {
+    this.guardedPages.delete(page);
+    if (typeof (page as Partial<Page>).unrouteAll === "function") {
+      await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+    }
+    if (typeof (page as Partial<Page>).bringToFront === "function") {
+      await page.bringToFront().catch(() => {});
+    }
   }
 
   async findOrOpenTab(
@@ -209,7 +306,18 @@ export class ShoppingCdpClient {
       await humanDelay(80, 180);
     }
 
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 22000 });
+    // Ensure even reused tabs have a pre-request main-frame navigation guard installed
+    await this.attachNavigationGuard(page, false);
+
+    try {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 22000 });
+    } catch (gotoErr) {
+      const failedUrl = page.url();
+      if (failedUrl && failedUrl !== "about:blank") {
+        await assertSafePostRedirectPage(page, { allowShorteners: false });
+      }
+      throw gotoErr;
+    }
     // Immediately abort HTTP-level off-platform or checkout redirects before waiting to settle.
     await assertSafePostRedirectPage(page, { allowShorteners: true });
 

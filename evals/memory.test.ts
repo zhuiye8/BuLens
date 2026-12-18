@@ -9,24 +9,33 @@ import {
   assessResearchBrief,
   assessWalletFreshness,
   auditCandidate,
+  CategoryConstraintSchema,
   computeProfileHash,
   computeUnitPrice,
   createDefaultCleanFitProfile,
   createDefaultProfile,
+  CURRENT_SCHEMA_VERSION,
   extractRegistrableDomain,
   isDirectProfileWriteAllowed,
   loadProfile,
   MAX_PENDING_PROPOSALS_PER_MEMBER,
+  MissionBudgetSchema,
+  NumericRangeSchema,
   ProfileStore,
   ResearchBriefSchema,
+  ResearchNegativeCheckSchema,
+  ResearchSourceSchema,
   resolveEffectiveRule,
+  sanitizeProfileId,
   saveProfileAtomic,
   serializeProfileYaml,
   ShoppingLedger,
   ShoppingProfileSchema,
+  sortObjectKeys,
   StaleProposalError,
   validateDistillPatch,
   type CandidateAuditInput,
+  type CheckoutItemInput,
   type Mission,
   type ResearchBrief,
   type ResearchLead,
@@ -207,6 +216,49 @@ describe("Memory & Multi-Category Suite — 1. L1 Profile Generalization & Write
     }
   });
 
+  it("M06b. mergeImportedProfiles preserves all fields across duplicate records, sanitizeProfileId caps at 64 chars, and sortObjectKeys strips __proto__", () => {
+    const tmpDir = makeTempDir("curato-import-dup-");
+    try {
+      const store = new ProfileStore(tmpDir);
+      const res = store.mergeImportedProfiles([
+        { source: "jd", name: "妈妈", heightCm: 162 },
+        { source: "jd", name: "妈妈", shoeSize: "37" },
+        { source: "jd", name: "自己", heightCm: 175 },
+        { source: "jd", name: "本人", waistCm: 84 },
+      ]);
+      expect(res.createdIds).toEqual(["妈妈"]);
+      expect(res.updatedIds).toEqual(["me"]);
+      expect(store.getProfile("妈妈").demographics).toEqual({ heightCm: 162, shoeSize: "37" });
+      expect(store.getProfile("me").demographics).toEqual({ heightCm: 175, waistCm: 84 });
+
+      // createProfile & patchProfile round-trip
+      const created = store.createProfile({
+        id: "sister",
+        displayName: "姐姐",
+        relation: "family",
+        patch: { principles: ["少而精"] },
+      });
+      expect(created.principles).toEqual(["少而精"]);
+      const patched = store.patchProfile("sister", { demographics: { shoeSize: "38" } });
+      expect(patched.beforeHash).not.toBe(patched.afterHash);
+      expect(patched.profile.demographics.shoeSize).toBe("38");
+
+      // sanitizeProfileId caps at 64 chars
+      expect(sanitizeProfileId("a".repeat(100)).length).toBe(64);
+
+      // sortObjectKeys strips __proto__ and uses deterministic UTF-16 code-unit ordering
+      const malicious = JSON.parse('{"b":1,"A":2,"__proto__":{"polluted":true}}') as Record<
+        string,
+        unknown
+      >;
+      const sorted = sortObjectKeys(malicious);
+      expect(Object.keys(sorted)).toEqual(["A", "b"]);
+      expect(Object.prototype.hasOwnProperty.call(sorted, "__proto__")).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("M07. Proposals do NOT mutate YAML until accepted; reject leaves YAML unchanged; stale baseHash is refused with reDiff", () => {
     const tmpDir = makeTempDir("curato-prop-");
     const ledger = new ShoppingLedger(":memory:");
@@ -357,91 +409,182 @@ describe("Memory & Multi-Category Suite — 1. L1 Profile Generalization & Write
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("M09b. Proposals reject memberId mismatch, no-op diffs, and double resolution; rejectMemberPendingProposals bulk-rejects", () => {
+    const tmpDir = makeTempDir("curato-prop-edge-");
+    const ledger = new ShoppingLedger(":memory:");
+    try {
+      const store = new ProfileStore(tmpDir);
+      const me = store.getProfile("me");
+
+      // memberId mismatch rejected
+      expect(() =>
+        ledger.createProfileProposal({
+          memberId: "mom",
+          currentProfile: me,
+          patch: { principles: ["test"] },
+        }),
+      ).toThrow(/MEMBER_ID_MISMATCH/);
+
+      // Empty/no-op diff rejected
+      expect(() =>
+        ledger.createProfileProposal({
+          memberId: "me",
+          currentProfile: me,
+          patch: { displayName: me.displayName },
+        }),
+      ).toThrow(/EMPTY_PROPOSAL_DIFF/);
+
+      const p1 = ledger.createProfileProposal({
+        memberId: "me",
+        currentProfile: me,
+        patch: { principles: ["原则A"] },
+      });
+      const p2 = ledger.createProfileProposal({
+        memberId: "me",
+        currentProfile: me,
+        patch: { trustedBrands: ["Anker"] },
+      });
+      ledger.resolveProposal(p1.id, "reject", store);
+      expect(() => ledger.resolveProposal(p1.id, "reject", store)).toThrow(
+        /PROPOSAL_ALREADY_RESOLVED/,
+      );
+
+      // Bulk-reject remaining pending proposals for "me"
+      const rejectedCount = ledger.rejectMemberPendingProposals("me");
+      expect(rejectedCount).toBe(1);
+      expect(ledger.getProposal(p2.id)?.status).toBe("rejected");
+      expect(ledger.listPendingProposals("me")).toHaveLength(0);
+    } finally {
+      ledger.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Memory & Multi-Category Suite — 2. SQLite v0->v1 Migration & L2 Missions", () => {
-  it("M10. Legacy v0 SQLite DB migrates cleanly to user_version=1 preserving rows with mission_id=NULL, and reopen is idempotent", () => {
+  it("M10. Legacy v0 & v1 SQLite DBs migrate cleanly to current schema version preserving rows, reopen is idempotent, and future schema versions throw", () => {
     const tmpDir = makeTempDir("curato-v0-");
     const dbPath = path.join(tmpDir, "ledger.db");
     try {
       // Simulate a real v0 database (no mission_id column, no missions/proposals tables, user_version=0)
       const rawDb = new DatabaseSync(dbPath);
-      rawDb.exec(`
-        CREATE TABLE wallet_snapshots (
-          platform TEXT PRIMARY KEY,
-          payload_json TEXT NOT NULL,
-          synced_at TEXT NOT NULL
-        );
-        CREATE TABLE cart_snapshots (
-          platform TEXT PRIMARY KEY,
-          items_json TEXT NOT NULL,
-          synced_at TEXT NOT NULL
-        );
-        CREATE TABLE candidates (
-          id TEXT PRIMARY KEY,
-          compare_group TEXT NOT NULL,
-          category TEXT NOT NULL,
-          platform TEXT NOT NULL,
-          title TEXT NOT NULL,
-          shop_name TEXT NOT NULL,
-          url TEXT,
-          net_price_cents INTEGER NOT NULL,
-          trust_tier TEXT NOT NULL,
-          verdict TEXT NOT NULL,
-          score INTEGER NOT NULL,
-          input_json TEXT NOT NULL,
-          audit_json TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-      `);
-      const legacyInput = makeBaseCandidate({ id: "legacy_row_1", compareGroup: "pants", category: "pants" });
-      const legacyAudit = {
-        candidateId: "legacy_row_1",
-        compareGroup: "pants",
-        trustTier: "T1",
-        trustReason: "官旗",
-        verdict: "PASS",
-        score: 100,
-        flags: [],
-        missingFields: [],
-        followUpQuestions: [],
-      };
-      rawDb
-        .prepare(
-          `INSERT INTO candidates (id, compare_group, category, platform, title, shop_name, url, net_price_cents, trust_tier, verdict, score, input_json, audit_json, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          legacyInput.id,
-          legacyInput.compareGroup,
-          legacyInput.category,
-          legacyInput.platform,
-          legacyInput.title,
-          legacyInput.shopName,
-          legacyInput.netPriceCents,
-          "T1",
-          "PASS",
-          100,
-          JSON.stringify(legacyInput),
-          JSON.stringify(legacyAudit),
-          NOW_ISO,
-        );
-      rawDb.close();
+      try {
+        rawDb.exec(`
+          CREATE TABLE wallet_snapshots (
+            platform TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL,
+            synced_at TEXT NOT NULL
+          );
+          CREATE TABLE cart_snapshots (
+            platform TEXT PRIMARY KEY,
+            items_json TEXT NOT NULL,
+            synced_at TEXT NOT NULL
+          );
+          CREATE TABLE candidates (
+            id TEXT PRIMARY KEY,
+            compare_group TEXT NOT NULL,
+            category TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            title TEXT NOT NULL,
+            shop_name TEXT NOT NULL,
+            url TEXT,
+            net_price_cents INTEGER NOT NULL,
+            trust_tier TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            score INTEGER NOT NULL,
+            input_json TEXT NOT NULL,
+            audit_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+        `);
+        const legacyInput = makeBaseCandidate({
+          id: "legacy_row_1",
+          compareGroup: "pants",
+          category: "pants",
+        });
+        const legacyAudit = {
+          candidateId: "legacy_row_1",
+          compareGroup: "pants",
+          trustTier: "T1",
+          trustReason: "官旗",
+          verdict: "PASS",
+          score: 100,
+          flags: [],
+          missingFields: [],
+          followUpQuestions: [],
+        };
+        rawDb
+          .prepare(
+            `INSERT INTO candidates (id, compare_group, category, platform, title, shop_name, url, net_price_cents, trust_tier, verdict, score, input_json, audit_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            legacyInput.id,
+            legacyInput.compareGroup,
+            legacyInput.category,
+            legacyInput.platform,
+            legacyInput.title,
+            legacyInput.shopName,
+            legacyInput.netPriceCents,
+            "T1",
+            "PASS",
+            100,
+            JSON.stringify(legacyInput),
+            JSON.stringify(legacyAudit),
+            NOW_ISO,
+          );
+      } finally {
+        rawDb.close();
+      }
 
-      // Open with ShoppingLedger -> triggers v0 -> v1 migration
+      // Open with ShoppingLedger -> triggers v0 -> v2 migration
       const ledger1 = new ShoppingLedger(dbPath);
-      expect(ledger1.getSchemaVersion()).toBe(1);
-      const unfiled = ledger1.listCompareGroup("pants", null);
-      expect(unfiled).toHaveLength(1);
-      expect(unfiled[0]!.id).toBe("legacy_row_1");
-      expect(unfiled[0]!.missionId).toBeUndefined();
-      ledger1.close();
+      try {
+        expect(ledger1.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION);
+        const unfiled = ledger1.listCompareGroup("pants", null);
+        expect(unfiled).toHaveLength(1);
+        expect(unfiled[0]!.id).toBe("legacy_row_1");
+        expect(unfiled[0]!.missionId).toBeUndefined();
+      } finally {
+        ledger1.close();
+      }
 
       // Reopen again -> idempotent
       const ledger2 = new ShoppingLedger(dbPath);
-      expect(ledger2.getSchemaVersion()).toBe(1);
-      expect(ledger2.listCompareGroup("pants", null)).toHaveLength(1);
-      ledger2.close();
+      try {
+        expect(ledger2.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION);
+        expect(ledger2.listCompareGroup("pants", null)).toHaveLength(1);
+      } finally {
+        ledger2.close();
+      }
+
+      // Simulate v1 -> v2 upgrade and verify v2 indexes are created
+      const downgradeDb = new DatabaseSync(dbPath);
+      try {
+        downgradeDb.exec(`
+          DROP INDEX IF EXISTS idx_missions_member_status;
+          DROP INDEX IF EXISTS idx_proposals_status_created;
+          PRAGMA user_version = 1;
+        `);
+      } finally {
+        downgradeDb.close();
+      }
+      const ledgerV2 = new ShoppingLedger(dbPath);
+      try {
+        expect(ledgerV2.getSchemaVersion()).toBe(2);
+      } finally {
+        ledgerV2.close();
+      }
+
+      // Future schema version (> CURRENT_SCHEMA_VERSION) must be refused
+      const futureDb = new DatabaseSync(dbPath);
+      try {
+        futureDb.exec("PRAGMA user_version = 99;");
+      } finally {
+        futureDb.close();
+      }
+      expect(() => new ShoppingLedger(dbPath)).toThrow(/UNSUPPORTED_SCHEMA_VERSION/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -506,6 +649,85 @@ describe("Memory & Multi-Category Suite — 2. SQLite v0->v1 Migration & L2 Miss
       expect(adopted.missionId).toBe(m1.id);
       expect(ledger.listCompareGroup("pants", null)).toHaveLength(0);
       expect(ledger.listCompareGroup("pants", m1.id)).toHaveLength(2);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it("M11b. listCompareGroup maintains strict weak ordering across mixed unitPrice/basisUnit; cart snapshots & mission filters work", () => {
+    const ledger = new ShoppingLedger(":memory:");
+    const profile = ShoppingProfileSchema.parse({
+      id: "me",
+      displayName: "我自己",
+      categoryRules: { snack: { label: "零食" } },
+    });
+    try {
+      const cA = makeBaseCandidate({
+        id: "cand_A",
+        compareGroup: "mix",
+        category: "snack",
+        netPriceCents: 2000,
+        unitQuantity: 2000,
+        unit: "g", // ¥1.00/100g
+      });
+      const cB = makeBaseCandidate({
+        id: "cand_B",
+        compareGroup: "mix",
+        category: "snack",
+        netPriceCents: 1500, // no unitPrice
+      });
+      const cC = makeBaseCandidate({
+        id: "cand_C",
+        compareGroup: "mix",
+        category: "snack",
+        netPriceCents: 1000,
+        unitQuantity: 200,
+        unit: "g", // ¥5.00/100g
+      });
+      // Insert in reverse order to confirm input-order independence and transitivity
+      ledger.saveCandidate(cC, auditCandidate(cC, profile));
+      ledger.saveCandidate(cB, auditCandidate(cB, profile));
+      ledger.saveCandidate(cA, auditCandidate(cA, profile));
+      // A (¥1/100g) MUST beat C (¥5/100g), followed by B (no unit price)
+      expect(ledger.listCompareGroup("mix").map((r) => r.id)).toEqual([
+        "cand_A",
+        "cand_C",
+        "cand_B",
+      ]);
+
+      // Cart snapshot round-trip
+      const cartItem: CheckoutItemInput = {
+        id: "cart_1",
+        title: "测试商品",
+        platform: "jd",
+        shopName: "京东自营",
+        qty: 1,
+        listedPriceCents: 9900,
+        storeDiscountCents: 0,
+        officialInstantOffCents: 0,
+        storeCouponCents: 0,
+        storeCouponMinSpendCents: 0,
+        memberDiscountEligible: false,
+        cashSubsidyCents: 0,
+        coinDiscountCents: 0,
+        voucherEligible: true,
+        voucherScope: "physical",
+        crossStoreEligible: false,
+        shippingCents: 0,
+        returnUncertain: false,
+        isFiller: false,
+      };
+      ledger.saveCartSnapshot("jd", [cartItem]);
+      expect(ledger.getLatestCart("jd")).toHaveLength(1);
+      expect(ledger.getLatestCart("taobao")).toHaveLength(0);
+
+      // listMissions filters by status & memberId
+      const mMe = ledger.upsertMission({ title: "我的任务", memberId: "me" });
+      ledger.upsertMission({ title: "妈妈任务", memberId: "mom" });
+      ledger.setMissionStatus(mMe.id, "archived");
+      expect(ledger.listMissions({ memberId: "mom" })).toHaveLength(1);
+      expect(ledger.listMissions({ memberId: "me", status: "archived" })).toHaveLength(1);
+      expect(ledger.listMissions({ memberId: "me", status: "active" })).toHaveLength(0);
     } finally {
       ledger.close();
     }
@@ -695,6 +917,80 @@ describe("Memory & Multi-Category Suite — 3. Rules Merge, Multi-Category Audit
     expect(
       gWarnTier.flags.some((f) => f.code === "BELOW_GLOBAL_TRUST_TIER" && f.severity === "warn"),
     ).toBe(true);
+  });
+
+  it("M13b. L2 compareGroup slot override, undefined-safe patch merge, >50 keyword union safety, short ASCII avoidBrands word-boundary & min<=max schemas", () => {
+    const profile = ShoppingProfileSchema.parse({
+      id: "me",
+      displayName: "我自己",
+      globalRules: { avoidBrands: ["MI"] },
+      categoryRules: {
+        charger: {
+          label: "充电器",
+          bannedKeywords: Array.from({ length: 35 }, (_, i) => `l1_kw_${i}`),
+        },
+      },
+    });
+    const mission: Mission = {
+      id: "m_slot",
+      memberId: "me",
+      title: "槽位覆盖测试",
+      status: "active",
+      scenario: "",
+      anchors: [],
+      categoryRules: {
+        charger: {
+          label: "通用快充",
+          bannedKeywords: Array.from({ length: 30 }, (_, i) => `l2_kw_${i}`),
+        },
+        travel_charger: {
+          label: undefined, // explicit undefined must NOT wipe base label
+          minTrustTier: "T2",
+          budgetCentsRange: [5000, 15000],
+        },
+      },
+    };
+    const resolved = resolveEffectiveRule(profile, "charger", mission, "travel_charger");
+    expect(resolved.ruleSource).toBe("merged");
+    expect(resolved.rule?.label).toBe("通用快充");
+    expect(resolved.rule?.minTrustTier).toBe("T2");
+    expect(resolved.rule?.bannedKeywords.length).toBe(65); // >50 union does NOT throw
+
+    // Short ASCII avoidBrands ("MI") must NOT false-positive on "mini" or "xiaomi", but MUST block "MI 65W"
+    const resMini = auditCandidate(
+      makeBaseCandidate({
+        category: "charger",
+        compareGroup: "travel_charger",
+        brand: "Anker",
+        title: "Anker Nano Mini 30W 迷你快充头",
+        netPriceCents: 9900,
+      }),
+      profile,
+      mission,
+    );
+    expect(resMini.verdict).toBe("PASS");
+
+    const resMi = auditCandidate(
+      makeBaseCandidate({
+        category: "charger",
+        compareGroup: "travel_charger",
+        brand: "MI",
+        title: "MI 65W 氮化镓充电器",
+        netPriceCents: 9900,
+      }),
+      profile,
+      mission,
+    );
+    expect(resMi.verdict).toBe("BLOCK");
+    expect(resMi.flags.some((f) => f.code === "AVOID_BRAND")).toBe(true);
+
+    // Schema min<=max validations
+    expect(() => NumericRangeSchema.parse({ min: 100, max: 50 })).toThrow();
+    expect(() => NumericRangeSchema.parse({ hardMin: 20, hardMax: 10 })).toThrow();
+    expect(() => MissionBudgetSchema.parse({ minCents: 50000, maxCents: 10000 })).toThrow();
+    expect(() =>
+      CategoryConstraintSchema.parse({ budgetCentsRange: [20000, 10000] }),
+    ).toThrow();
   });
 
   it("M14. Multi-slot budget precedence: ¥50 insole in a ¥1000-¥2000 mission is NEVER flagged SUSPICIOUSLY_CHEAP", () => {
@@ -1100,5 +1396,69 @@ describe("Memory & Multi-Category Suite — 4. Step 0 Open-Web Discovery (assess
       platformQueries: [],
     };
     expect(() => ResearchBriefSchema.parse(hugeBrief)).toThrow(/16384/);
+  });
+
+  it("M23. Research hardening: rejects non-http(s) URLs, loopback/bare-suffix hosts, invalid/future dates, and contradictory minor+noFindingsConfirmed", () => {
+    expect(
+      ResearchSourceSchema.safeParse({
+        url: "javascript:alert(1)",
+        stance: "pro",
+        type: "teardown",
+      }).success,
+    ).toBe(false);
+    expect(
+      ResearchSourceSchema.safeParse({
+        url: "file:///etc/passwd",
+        stance: "con",
+        type: "teardown",
+      }).success,
+    ).toBe(false);
+    expect(
+      ResearchNegativeCheckSchema.safeParse({
+        query: "避坑",
+        sourceUrls: ["ftp://example.com/a"],
+        verdict: "minor",
+      }).success,
+    ).toBe(false);
+
+    // Loopback, private IP, single-label, and bare public suffix return null
+    expect(extractRegistrableDomain("http://localhost/a")).toBeNull();
+    expect(extractRegistrableDomain("http://127.0.0.1/b")).toBeNull();
+    expect(extractRegistrableDomain("http://192.168.1.1/c")).toBeNull();
+    expect(extractRegistrableDomain("https://com.cn/d")).toBeNull();
+
+    // Non-http(s) source must NOT supply independence/freshness/stance; invalid Feb 99 & contradictory minor/noFindings rejected
+    const spoofedLead: ResearchLead = {
+      name: "Spoof",
+      kind: "product",
+      claim: "claim",
+      sources: [
+        { url: "https://a.com/1", publishedAt: "2020-01", stance: "pro", type: "official" },
+        { url: "https://b.com/2", publishedAt: "2020-01", stance: "pro", type: "listicle" },
+        { url: "file:///etc/passwd", publishedAt: "2026-02-99", stance: "con", type: "teardown" },
+      ],
+      negativeCheck: {
+        query: "避坑",
+        sourceUrls: [],
+        noFindingsConfirmed: true,
+        verdict: "minor",
+      },
+    };
+    const spoofRes = assessLead(spoofedLead, NOW_ISO);
+    expect(spoofRes.status).toBe("rejected"); // remaining valid sources are all official/listicle!
+    expect(spoofRes.hasIndependentSource).toBe(false);
+    expect(spoofRes.hasFreshSource).toBe(false);
+    expect(spoofRes.hasValidNegativeCheck).toBe(false);
+
+    // Future date (+44 days) and invalid calendar day (2026-02-99) are NOT fresh
+    const futureLead = makeHealthyLead({
+      sources: [
+        { url: "https://chongdiantou.com/1", publishedAt: "2027-01-31", stance: "pro", type: "teardown" },
+        { url: "https://smzdm.com/2", publishedAt: "2026-02-99", stance: "con", type: "forum_ugc" },
+      ],
+    });
+    const futureRes = assessLead(futureLead, NOW_ISO);
+    expect(futureRes.hasFreshSource).toBe(false);
+    expect(futureRes.status).toBe("needs_check");
   });
 });

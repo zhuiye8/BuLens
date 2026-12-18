@@ -6,10 +6,12 @@ import type { CandidateAuditResult } from "./audit.js";
 import {
   applyProfilePatch,
   computeProfileHash,
+  mergeCategoryConstraintPatch,
   validateDistillPatch,
   type ProfileStore,
 } from "./profile.js";
 import {
+  CandidateAuditInputSchema,
   CheckoutItemInputSchema,
   MissionOutcomeSchema,
   MissionPatchSchema,
@@ -35,6 +37,7 @@ import {
 } from "./types.js";
 
 export const MAX_PENDING_PROPOSALS_PER_MEMBER = 5;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 const ALLOWED_MISSION_TRANSITIONS: Record<MissionStatus, readonly MissionStatus[]> = {
   active: ["active", "completed", "archived"],
@@ -117,20 +120,10 @@ function mergeCategoryRuleMap(
   const out: Record<string, CategoryConstraintPatch> = { ...existing };
   for (const [key, rulePatch] of Object.entries(patch)) {
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
-    const prev = out[key] ?? {};
-    const merged: CategoryConstraintPatch = { ...prev };
-    for (const [fKey, fVal] of Object.entries(rulePatch)) {
-      if (fVal === undefined) continue;
-      if (fKey === "numericRanges") {
-        merged.numericRanges = {
-          ...(prev.numericRanges ?? {}),
-          ...(rulePatch.numericRanges ?? {}),
-        };
-      } else {
-        (merged as Record<string, unknown>)[fKey] = Array.isArray(fVal) ? [...fVal] : fVal;
-      }
-    }
-    out[key] = merged;
+    out[key] = mergeCategoryConstraintPatch(
+      out[key] as Record<string, unknown> | undefined,
+      rulePatch,
+    ) as CategoryConstraintPatch;
   }
   return out;
 }
@@ -143,10 +136,19 @@ export class ShoppingLedger {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    if (dbPath !== ":memory:") {
-      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;");
+    try {
+      if (dbPath !== ":memory:") {
+        this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;");
+      }
+      this.initSchema();
+    } catch (err) {
+      try {
+        this.db.close();
+      } catch {
+        // ignore close failure while propagating init error
+      }
+      throw err;
     }
-    this.initSchema();
   }
 
   getSchemaVersion(): number {
@@ -154,6 +156,26 @@ export class ShoppingLedger {
       | { user_version: number }
       | undefined;
     return Number(row?.user_version ?? 0);
+  }
+
+  private withImmediateTransaction<T>(fn: () => T): T {
+    let started = false;
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+      started = true;
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      if (started) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // ignore secondary rollback failure
+        }
+      }
+      throw err;
+    }
   }
 
   private initSchema(): void {
@@ -192,67 +214,88 @@ export class ShoppingLedger {
         ON candidates (compare_group, score DESC, net_price_cents ASC);
     `);
 
-    const currentVersion = this.getSchemaVersion();
-    if (currentVersion < 1) {
-      this.migrateV0ToV1();
+    const initialVersion = this.getSchemaVersion();
+    if (initialVersion > CURRENT_SCHEMA_VERSION) {
+      throw new Error(
+        `UNSUPPORTED_SCHEMA_VERSION: Ledger schema v${initialVersion} is newer than supported v${CURRENT_SCHEMA_VERSION}.`,
+      );
+    }
+    if (initialVersion < CURRENT_SCHEMA_VERSION) {
+      this.runMigrations();
     }
   }
 
-  private migrateV0ToV1(): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.exec(`
-        CREATE TABLE IF NOT EXISTS missions (
-          id TEXT PRIMARY KEY,
-          member_id TEXT NOT NULL,
-          title TEXT NOT NULL,
-          status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'archived')),
-          payload_json TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
+  private runMigrations(): void {
+    this.withImmediateTransaction(() => {
+      // Re-read user_version inside BEGIN IMMEDIATE to prevent concurrent migration races
+      const version = this.getSchemaVersion();
+      if (version > CURRENT_SCHEMA_VERSION) {
+        throw new Error(
+          `UNSUPPORTED_SCHEMA_VERSION: Ledger schema v${version} is newer than supported v${CURRENT_SCHEMA_VERSION}.`,
         );
-
-        CREATE INDEX IF NOT EXISTS idx_missions_status_updated
-          ON missions (status, updated_at DESC);
-
-        CREATE TABLE IF NOT EXISTS profile_proposals (
-          id TEXT PRIMARY KEY,
-          member_id TEXT NOT NULL,
-          patch_json TEXT NOT NULL,
-          unset_json TEXT NOT NULL,
-          diff_json TEXT NOT NULL,
-          base_hash TEXT NOT NULL,
-          source TEXT NOT NULL CHECK (source IN ('chat', 'mission')),
-          mission_id TEXT,
-          status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
-          created_at TEXT NOT NULL,
-          resolved_at TEXT
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_proposals_member_status
-          ON profile_proposals (member_id, status, created_at DESC);
-      `);
-
-      const columns = this.db.prepare("PRAGMA table_info(candidates)").all() as Array<{
-        name: string;
-      }>;
-      const hasMissionId = columns.some((c) => c.name === "mission_id");
-      if (!hasMissionId) {
-        this.db.exec("ALTER TABLE candidates ADD COLUMN mission_id TEXT;");
       }
 
-      this.db.exec(`
-        CREATE INDEX IF NOT EXISTS idx_candidates_mission_group
-          ON candidates (mission_id, compare_group);
+      if (version < 1) {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS missions (
+            id TEXT PRIMARY KEY,
+            member_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'archived')),
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
 
-        PRAGMA user_version = 1;
-      `);
+          CREATE INDEX IF NOT EXISTS idx_missions_status_updated
+            ON missions (status, updated_at DESC);
 
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+          CREATE TABLE IF NOT EXISTS profile_proposals (
+            id TEXT PRIMARY KEY,
+            member_id TEXT NOT NULL,
+            patch_json TEXT NOT NULL,
+            unset_json TEXT NOT NULL,
+            diff_json TEXT NOT NULL,
+            base_hash TEXT NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('chat', 'mission')),
+            mission_id TEXT,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
+            created_at TEXT NOT NULL,
+            resolved_at TEXT
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_proposals_member_status
+            ON profile_proposals (member_id, status, created_at DESC);
+        `);
+
+        const columns = this.db.prepare("PRAGMA table_info(candidates)").all() as Array<{
+          name: string;
+        }>;
+        const hasMissionId = columns.some((c) => c.name === "mission_id");
+        if (!hasMissionId) {
+          this.db.exec("ALTER TABLE candidates ADD COLUMN mission_id TEXT;");
+        }
+
+        this.db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_candidates_mission_group
+            ON candidates (mission_id, compare_group);
+
+          PRAGMA user_version = 1;
+        `);
+      }
+
+      if (version < 2) {
+        this.db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_missions_member_status
+            ON missions (member_id, status, updated_at DESC);
+
+          CREATE INDEX IF NOT EXISTS idx_proposals_status_created
+            ON profile_proposals (status, created_at DESC);
+
+          PRAGMA user_version = 2;
+        `);
+      }
+    });
   }
 
   // --- L3 Live Cart & Wallet Snapshots ---
@@ -364,7 +407,7 @@ export class ShoppingLedger {
       scenario: validPatch.scenario ?? "",
       anchors: validPatch.anchors ?? [],
       budget: validPatch.budget,
-      categoryRules: validPatch.categoryRules ?? {},
+      categoryRules: mergeCategoryRuleMap({}, validPatch.categoryRules),
       research: validPatch.research,
       outcome: validPatch.outcome,
       createdAt: now,
@@ -484,92 +527,95 @@ export class ShoppingLedger {
     audit: CandidateAuditResult,
     missionId?: string,
   ): LedgerCandidateRecord {
-    const targetMissionId = missionId ?? input.missionId ?? undefined;
+    const validatedInput = CandidateAuditInputSchema.parse(input);
+    const targetMissionId = missionId ?? validatedInput.missionId ?? undefined;
 
-    if (targetMissionId) {
-      const mission = this.getMission(targetMissionId);
-      if (mission && mission.status !== "active") {
-        throw new Error(
-          `MISSION_IMMUTABLE: Cannot save candidate "${input.id}" into "${mission.status}" mission "${targetMissionId}".`,
-        );
+    return this.withImmediateTransaction(() => {
+      if (targetMissionId) {
+        const mission = this.getMission(targetMissionId);
+        if (mission && mission.status !== "active") {
+          throw new Error(
+            `MISSION_IMMUTABLE: Cannot save candidate "${validatedInput.id}" into "${mission.status}" mission "${targetMissionId}".`,
+          );
+        }
       }
-    }
 
-    const existingRow = this.db
-      .prepare(`SELECT mission_id FROM candidates WHERE id = ?`)
-      .get(input.id) as { mission_id: string | null } | undefined;
+      const existingRow = this.db
+        .prepare(`SELECT mission_id FROM candidates WHERE id = ?`)
+        .get(validatedInput.id) as { mission_id: string | null } | undefined;
 
-    if (existingRow && existingRow.mission_id !== null) {
-      const existingMid = existingRow.mission_id;
-      if (existingMid !== (targetMissionId ?? null)) {
-        const prefix = (targetMissionId ?? "unfiled").slice(0, 12);
-        throw new Error(
-          `CANDIDATE_ID_IN_OTHER_MISSION: Candidate "${input.id}" already belongs to mission "${existingMid}". Use a mission-prefixed id such as "${prefix}_${input.id}".`,
-        );
+      if (existingRow && existingRow.mission_id !== null) {
+        const existingMid = existingRow.mission_id;
+        if (existingMid !== (targetMissionId ?? null)) {
+          const prefix = (targetMissionId ?? "unfiled").slice(0, 12);
+          throw new Error(
+            `CANDIDATE_ID_IN_OTHER_MISSION: Candidate "${validatedInput.id}" already belongs to mission "${existingMid}". Use a mission-prefixed id such as "${prefix}_${validatedInput.id}".`,
+          );
+        }
       }
-    }
 
-    const storedInput: CandidateAuditInput = targetMissionId
-      ? { ...input, missionId: targetMissionId }
-      : input;
-    const now = new Date().toISOString();
-    const stmt = this.db.prepare(`
-      INSERT INTO candidates (
-        id, mission_id, compare_group, category, platform, title, shop_name, url,
-        net_price_cents, trust_tier, verdict, score, input_json, audit_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        mission_id = excluded.mission_id,
-        compare_group = excluded.compare_group,
-        category = excluded.category,
-        platform = excluded.platform,
-        title = excluded.title,
-        shop_name = excluded.shop_name,
-        url = excluded.url,
-        net_price_cents = excluded.net_price_cents,
-        trust_tier = excluded.trust_tier,
-        verdict = excluded.verdict,
-        score = excluded.score,
-        input_json = excluded.input_json,
-        audit_json = excluded.audit_json,
-        updated_at = excluded.updated_at
-    `);
+      const storedInput: CandidateAuditInput = targetMissionId
+        ? { ...validatedInput, missionId: targetMissionId }
+        : validatedInput;
+      const now = new Date().toISOString();
+      const stmt = this.db.prepare(`
+        INSERT INTO candidates (
+          id, mission_id, compare_group, category, platform, title, shop_name, url,
+          net_price_cents, trust_tier, verdict, score, input_json, audit_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          mission_id = excluded.mission_id,
+          compare_group = excluded.compare_group,
+          category = excluded.category,
+          platform = excluded.platform,
+          title = excluded.title,
+          shop_name = excluded.shop_name,
+          url = excluded.url,
+          net_price_cents = excluded.net_price_cents,
+          trust_tier = excluded.trust_tier,
+          verdict = excluded.verdict,
+          score = excluded.score,
+          input_json = excluded.input_json,
+          audit_json = excluded.audit_json,
+          updated_at = excluded.updated_at
+      `);
 
-    stmt.run(
-      storedInput.id,
-      targetMissionId ?? null,
-      storedInput.compareGroup,
-      storedInput.category,
-      storedInput.platform,
-      storedInput.title,
-      storedInput.shopName,
-      storedInput.url ?? null,
-      storedInput.netPriceCents,
-      audit.trustTier,
-      audit.verdict,
-      audit.score,
-      JSON.stringify(storedInput),
-      JSON.stringify(audit),
-      now,
-    );
+      stmt.run(
+        storedInput.id,
+        targetMissionId ?? null,
+        storedInput.compareGroup,
+        storedInput.category,
+        storedInput.platform,
+        storedInput.title,
+        storedInput.shopName,
+        storedInput.url ?? null,
+        storedInput.netPriceCents,
+        audit.trustTier,
+        audit.verdict,
+        audit.score,
+        JSON.stringify(storedInput),
+        JSON.stringify(audit),
+        now,
+      );
 
-    return {
-      id: storedInput.id,
-      missionId: targetMissionId,
-      compareGroup: storedInput.compareGroup,
-      category: storedInput.category,
-      platform: storedInput.platform,
-      title: storedInput.title,
-      shopName: storedInput.shopName,
-      url: storedInput.url,
-      netPriceCents: storedInput.netPriceCents,
-      trustTier: audit.trustTier,
-      verdict: audit.verdict,
-      score: audit.score,
-      input: storedInput,
-      audit,
-      updatedAt: now,
-    };
+      return {
+        id: storedInput.id,
+        missionId: targetMissionId,
+        compareGroup: storedInput.compareGroup,
+        category: storedInput.category,
+        platform: storedInput.platform,
+        title: storedInput.title,
+        shopName: storedInput.shopName,
+        url: storedInput.url,
+        netPriceCents: storedInput.netPriceCents,
+        trustTier: audit.trustTier,
+        verdict: audit.verdict,
+        score: audit.score,
+        input: storedInput,
+        audit,
+        updatedAt: now,
+      };
+    });
   }
 
   /** Alias for `upsertCandidate` matching mission-scoped ledger terminology. */
@@ -606,6 +652,8 @@ export class ShoppingLedger {
     }
 
     const records = rows.map((r) => this.mapRow(r));
+    // Strict weak ordering (total, transitive):
+    // verdict (PASS > WARN > BLOCK) > score DESC > hasUnitPrice (with unitPrice first) > basisUnit ASC > unitPriceCents ASC > netPriceCents ASC > id ASC
     records.sort((a, b) => {
       const va = VERDICT_RANK[a.verdict] ?? 2;
       const vb = VERDICT_RANK[b.verdict] ?? 2;
@@ -613,64 +661,51 @@ export class ShoppingLedger {
       if (b.score !== a.score) return b.score - a.score;
       const ua = a.audit.unitPrice;
       const ub = b.audit.unitPrice;
-      if (ua && ub && ua.basisUnit === ub.basisUnit && ua.unitPriceCents !== ub.unitPriceCents) {
-        return ua.unitPriceCents - ub.unitPriceCents;
+      const hasA = ua !== undefined ? 0 : 1;
+      const hasB = ub !== undefined ? 0 : 1;
+      if (hasA !== hasB) return hasA - hasB;
+      if (ua && ub) {
+        if (ua.basisUnit !== ub.basisUnit) {
+          return ua.basisUnit < ub.basisUnit ? -1 : 1;
+        }
+        if (ua.unitPriceCents !== ub.unitPriceCents) {
+          return ua.unitPriceCents - ub.unitPriceCents;
+        }
       }
-      return a.netPriceCents - b.netPriceCents;
+      if (a.netPriceCents !== b.netPriceCents) {
+        return a.netPriceCents - b.netPriceCents;
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
     return records;
   }
 
   listCompareGroups(missionId?: string | null): CompareGroupSummary[] {
-    let rows: Array<{
+    const whereSql =
+      missionId === undefined
+        ? ""
+        : missionId === null
+          ? "WHERE mission_id IS NULL"
+          : "WHERE mission_id = ?";
+    const args = typeof missionId === "string" ? [missionId] : [];
+    const rows = this.db
+      .prepare(
+        `SELECT
+          compare_group,
+          COUNT(*) as count,
+          SUM(CASE WHEN verdict = 'PASS' THEN 1 ELSE 0 END) as pass_count,
+          MIN(net_price_cents) as best_net_price_cents
+        FROM candidates
+        ${whereSql}
+        GROUP BY compare_group
+        ORDER BY compare_group ASC`,
+      )
+      .all(...args) as Array<{
       compare_group: string;
       count: number;
       pass_count: number;
       best_net_price_cents: number;
     }>;
-
-    if (missionId === undefined) {
-      rows = this.db
-        .prepare(
-          `SELECT
-            compare_group,
-            COUNT(*) as count,
-            SUM(CASE WHEN verdict = 'PASS' THEN 1 ELSE 0 END) as pass_count,
-            MIN(net_price_cents) as best_net_price_cents
-          FROM candidates
-          GROUP BY compare_group
-          ORDER BY compare_group ASC`,
-        )
-        .all() as typeof rows;
-    } else if (missionId === null) {
-      rows = this.db
-        .prepare(
-          `SELECT
-            compare_group,
-            COUNT(*) as count,
-            SUM(CASE WHEN verdict = 'PASS' THEN 1 ELSE 0 END) as pass_count,
-            MIN(net_price_cents) as best_net_price_cents
-          FROM candidates
-          WHERE mission_id IS NULL
-          GROUP BY compare_group
-          ORDER BY compare_group ASC`,
-        )
-        .all() as typeof rows;
-    } else {
-      rows = this.db
-        .prepare(
-          `SELECT
-            compare_group,
-            COUNT(*) as count,
-            SUM(CASE WHEN verdict = 'PASS' THEN 1 ELSE 0 END) as pass_count,
-            MIN(net_price_cents) as best_net_price_cents
-          FROM candidates
-          WHERE mission_id = ?
-          GROUP BY compare_group
-          ORDER BY compare_group ASC`,
-        )
-        .all(missionId) as typeof rows;
-    }
 
     return rows.map((r) => ({
       compareGroup: r.compare_group,
@@ -693,6 +728,12 @@ export class ShoppingLedger {
   // --- L1 Profile Update Proposals ---
 
   createProfileProposal(params: CreateProfileProposalInput): ProfileProposal {
+    if (params.memberId !== params.currentProfile.id) {
+      throw new Error(
+        `MEMBER_ID_MISMATCH: Proposal memberId "${params.memberId}" does not match currentProfile.id "${params.currentProfile.id}".`,
+      );
+    }
+
     const source = ProposalSourceSchema.parse(params.source ?? "chat");
     const validPatch = ProfilePatchSchema.parse(params.patch);
     const unset = params.unset ?? [];
@@ -704,20 +745,14 @@ export class ShoppingLedger {
       }
     }
 
-    const pendingRow = this.db
-      .prepare(
-        `SELECT COUNT(*) as cnt FROM profile_proposals WHERE member_id = ? AND status = 'pending'`,
-      )
-      .get(params.memberId) as { cnt: number } | undefined;
-    const pendingCount = Number(pendingRow?.cnt ?? 0);
-    if (pendingCount >= MAX_PENDING_PROPOSALS_PER_MEMBER) {
+    // Validate patch & unset whitelist and compute exact diff without mutating YAML
+    const { diff } = applyProfilePatch(params.currentProfile, validPatch, unset);
+    if (diff.length === 0) {
       throw new Error(
-        `PROPOSAL_CAP_REACHED: Member "${params.memberId}" already has ${MAX_PENDING_PROPOSALS_PER_MEMBER} pending proposals. Resolve existing proposals before creating more.`,
+        "EMPTY_PROPOSAL_DIFF: Proposed patch and unset paths produce no changes to the current profile.",
       );
     }
 
-    // Validate patch & unset whitelist and compute exact diff without mutating YAML
-    const { diff } = applyProfilePatch(params.currentProfile, validPatch, unset);
     const baseHash = computeProfileHash(params.currentProfile);
     const now = new Date().toISOString();
     const id = `prop_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
@@ -735,27 +770,54 @@ export class ShoppingLedger {
       createdAt: now,
     });
 
-    this.db
-      .prepare(
-        `INSERT INTO profile_proposals (
-          id, member_id, patch_json, unset_json, diff_json,
-          base_hash, source, mission_id, status, created_at, resolved_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-      )
-      .run(
-        proposal.id,
-        proposal.memberId,
-        JSON.stringify(proposal.patch),
-        JSON.stringify(proposal.unset),
-        JSON.stringify(proposal.diff),
-        proposal.baseHash,
-        proposal.source,
-        proposal.missionId ?? null,
-        proposal.status,
-        proposal.createdAt,
-      );
+    this.withImmediateTransaction(() => {
+      const pendingRow = this.db
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM profile_proposals WHERE member_id = ? AND status = 'pending'`,
+        )
+        .get(params.memberId) as { cnt: number } | undefined;
+      const pendingCount = Number(pendingRow?.cnt ?? 0);
+      if (pendingCount >= MAX_PENDING_PROPOSALS_PER_MEMBER) {
+        throw new Error(
+          `PROPOSAL_CAP_REACHED: Member "${params.memberId}" already has ${MAX_PENDING_PROPOSALS_PER_MEMBER} pending proposals. Resolve existing proposals before creating more.`,
+        );
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO profile_proposals (
+            id, member_id, patch_json, unset_json, diff_json,
+            base_hash, source, mission_id, status, created_at, resolved_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        )
+        .run(
+          proposal.id,
+          proposal.memberId,
+          JSON.stringify(proposal.patch),
+          JSON.stringify(proposal.unset),
+          JSON.stringify(proposal.diff),
+          proposal.baseHash,
+          proposal.source,
+          proposal.missionId ?? null,
+          proposal.status,
+          proposal.createdAt,
+        );
+    });
 
     return proposal;
+  }
+
+  /** Rejects all pending proposals for a member (e.g. when deleting a member profile). Returns count rejected. */
+  rejectMemberPendingProposals(memberId: string): number {
+    const now = new Date().toISOString();
+    const info = this.db
+      .prepare(
+        `UPDATE profile_proposals
+         SET status = 'rejected', resolved_at = ?
+         WHERE member_id = ? AND status = 'pending'`,
+      )
+      .run(now, memberId);
+    return Number(info.changes);
   }
 
   getProposal(id: string): ProfileProposal | null {
@@ -794,68 +856,82 @@ export class ShoppingLedger {
     appliedProfile?: ShoppingProfile;
     diff?: ProfileDiffEntry[];
   } {
-    const existing = this.getProposal(id);
-    if (!existing) {
-      throw new Error(`PROPOSAL_NOT_FOUND: Proposal "${id}" does not exist.`);
-    }
-    if (existing.status !== "pending") {
-      throw new Error(
-        `PROPOSAL_ALREADY_RESOLVED: Proposal "${id}" is already "${existing.status}".`,
+    return this.withImmediateTransaction(() => {
+      const existing = this.getProposal(id);
+      if (!existing) {
+        throw new Error(`PROPOSAL_NOT_FOUND: Proposal "${id}" does not exist.`);
+      }
+      if (existing.status !== "pending") {
+        throw new Error(
+          `PROPOSAL_ALREADY_RESOLVED: Proposal "${id}" is already "${existing.status}".`,
+        );
+      }
+
+      const now = new Date().toISOString();
+      if (decision === "reject") {
+        const info = this.db
+          .prepare(
+            `UPDATE profile_proposals SET status = 'rejected', resolved_at = ? WHERE id = ? AND status = 'pending'`,
+          )
+          .run(now, id);
+        if (Number(info.changes) !== 1) {
+          throw new Error(`PROPOSAL_ALREADY_RESOLVED: Proposal "${id}" is no longer pending.`);
+        }
+        return {
+          proposal: { ...existing, status: "rejected", resolvedAt: now },
+        };
+      }
+
+      // Accept path: verify baseHash against canonical YAML before committing
+      const currentProfile = profileStore.getProfile(existing.memberId);
+      const currentHash = computeProfileHash(currentProfile);
+      if (currentHash !== existing.baseHash) {
+        let reDiff: ProfileDiffEntry[] = [];
+        try {
+          reDiff = applyProfilePatch(currentProfile, existing.patch, existing.unset).diff;
+        } catch {
+          // best-effort re-diff
+        }
+        throw new StaleProposalError({
+          proposalId: existing.id,
+          memberId: existing.memberId,
+          expectedHash: existing.baseHash,
+          actualHash: currentHash,
+          reDiff,
+        });
+      }
+
+      if (existing.source === "mission") {
+        const distillCheck = validateDistillPatch(existing.patch, existing.unset);
+        if (!distillCheck.ok) {
+          throw new Error(`DISTILL_WHITELIST_VIOLATION: ${distillCheck.reason}`);
+        }
+      }
+
+      const { profile: patched, diff } = applyProfilePatch(
+        currentProfile,
+        existing.patch,
+        existing.unset,
       );
-    }
 
-    const now = new Date().toISOString();
-    if (decision === "reject") {
-      this.db
-        .prepare(`UPDATE profile_proposals SET status = 'rejected', resolved_at = ? WHERE id = ?`)
+      // Update SQLite first inside BEGIN IMMEDIATE; if saveProfile throws, transaction rolls back atomically
+      const info = this.db
+        .prepare(
+          `UPDATE profile_proposals SET status = 'accepted', resolved_at = ? WHERE id = ? AND status = 'pending'`,
+        )
         .run(now, id);
+      if (Number(info.changes) !== 1) {
+        throw new Error(`PROPOSAL_ALREADY_RESOLVED: Proposal "${id}" is no longer pending.`);
+      }
+
+      const saved = profileStore.saveProfile(patched);
+
       return {
-        proposal: { ...existing, status: "rejected", resolvedAt: now },
+        proposal: { ...existing, status: "accepted", resolvedAt: now },
+        appliedProfile: saved,
+        diff,
       };
-    }
-
-    // Accept path: verify baseHash against canonical YAML before committing
-    const currentProfile = profileStore.getProfile(existing.memberId);
-    const currentHash = computeProfileHash(currentProfile);
-    if (currentHash !== existing.baseHash) {
-      let reDiff: ProfileDiffEntry[] = [];
-      try {
-        reDiff = applyProfilePatch(currentProfile, existing.patch, existing.unset).diff;
-      } catch {
-        // best-effort re-diff
-      }
-      throw new StaleProposalError({
-        proposalId: existing.id,
-        memberId: existing.memberId,
-        expectedHash: existing.baseHash,
-        actualHash: currentHash,
-        reDiff,
-      });
-    }
-
-    if (existing.source === "mission") {
-      const distillCheck = validateDistillPatch(existing.patch, existing.unset);
-      if (!distillCheck.ok) {
-        throw new Error(`DISTILL_WHITELIST_VIOLATION: ${distillCheck.reason}`);
-      }
-    }
-
-    const { profile: patched, diff } = applyProfilePatch(
-      currentProfile,
-      existing.patch,
-      existing.unset,
-    );
-    const saved = profileStore.saveProfile(patched);
-
-    this.db
-      .prepare(`UPDATE profile_proposals SET status = 'accepted', resolved_at = ? WHERE id = ?`)
-      .run(now, id);
-
-    return {
-      proposal: { ...existing, status: "accepted", resolvedAt: now },
-      appliedProfile: saved,
-      diff,
-    };
+    });
   }
 
   close(): void {

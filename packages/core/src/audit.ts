@@ -41,8 +41,10 @@ export function classifyStoreTrust(
 ): { tier: TrustTier; reason: string } {
   const joined = `${shopName} ${badges.join(" ")}`;
   if (
-    /官方旗舰店|京东自营|天猫超市|天猫国际直营|Apple Store 官方旗舰店|品牌自营/.test(joined) ||
-    (platform === "jd" && /自营/.test(joined))
+    /(?<!非)(?:官方旗舰店|京东自营|天猫超市|天猫国际直营|Apple Store 官方旗舰店|品牌自营)/.test(
+      joined,
+    ) ||
+    (platform === "jd" && /(?<!非|工厂)自营/.test(joined))
   ) {
     return { tier: "T1", reason: "官方旗舰店或平台自营，正品与售后保障最高" };
   }
@@ -116,6 +118,13 @@ export const METRIC_KEY_ALIASES: Record<string, string> = {
   效期: "shelf_life_days",
 };
 
+const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function normalizeMetricKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  return METRIC_KEY_ALIASES[trimmed] ?? trimmed;
+}
+
 function normalizeRecordKeys<T>(
   record?: Record<string, T>,
 ): Record<string, T> | undefined {
@@ -123,10 +132,41 @@ function normalizeRecordKeys<T>(
   const out: Record<string, T> = {};
   for (const [k, v] of Object.entries(record)) {
     const trimmed = k.trim();
+    if (!trimmed || FORBIDDEN_RECORD_KEYS.has(trimmed)) continue;
     const canonical = METRIC_KEY_ALIASES[trimmed] ?? trimmed;
+    if (FORBIDDEN_RECORD_KEYS.has(canonical)) continue;
     out[canonical] = v;
   }
   return out;
+}
+
+function buildSpecHaystack(specs?: Record<string, string | number | boolean>): string {
+  if (!specs) return "";
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(specs)) {
+    if (v === false) continue;
+    if (v === true) {
+      parts.push(k);
+    } else {
+      parts.push(`${k} ${String(v)}`);
+    }
+  }
+  return parts.join(" ");
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesAvoidBrand(haystackLower: string, rawBrand: string): boolean {
+  const brand = rawBrand.trim().toLowerCase();
+  if (!brand) return false;
+  if (/^[a-z0-9]{1,4}$/.test(brand)) {
+    return new RegExp(`(?<![a-z0-9])${escapeRegExp(brand)}(?![a-z0-9])`, "i").test(
+      haystackLower,
+    );
+  }
+  return haystackLower.includes(brand);
 }
 
 export function auditCandidate(
@@ -157,10 +197,12 @@ export function auditCandidate(
     });
   }
 
+  const specHaystack = buildSpecHaystack(normSpecs);
+
   // Global L1 rules (applied across ALL categories)
   if (profile.globalRules) {
     const globalHaystackLower =
-      `${input.title} ${input.sku ?? ""} ${input.brand ?? ""} ${JSON.stringify(normSpecs ?? {})}`.toLowerCase();
+      `${input.title} ${input.sku ?? ""} ${input.brand ?? ""} ${specHaystack}`.toLowerCase();
     for (const kw of profile.globalRules.bannedKeywords ?? []) {
       if (kw && globalHaystackLower.includes(kw.toLowerCase())) {
         flags.push({
@@ -174,7 +216,7 @@ export function auditCandidate(
 
     const brandHaystackLower = `${input.brand ?? ""} ${input.title} ${input.shopName}`.toLowerCase();
     for (const avoidBrand of profile.globalRules.avoidBrands ?? []) {
-      if (avoidBrand && brandHaystackLower.includes(avoidBrand.toLowerCase())) {
+      if (avoidBrand && matchesAvoidBrand(brandHaystackLower, avoidBrand)) {
         flags.push({
           code: "AVOID_BRAND",
           severity: "block",
@@ -274,11 +316,12 @@ export function auditCandidate(
     }
   }
 
-  // Category banned keywords check
+  // Category banned keywords check (case-insensitive, includes brand, skips false boolean specs)
   if (rule?.bannedKeywords?.length) {
-    const haystack = `${input.title} ${input.sku ?? ""} ${JSON.stringify(normSpecs ?? {})}`;
+    const haystackLower =
+      `${input.title} ${input.brand ?? ""} ${input.sku ?? ""} ${specHaystack}`.toLowerCase();
     for (const kw of rule.bannedKeywords) {
-      if (kw && haystack.includes(kw)) {
+      if (kw && haystackLower.includes(kw.toLowerCase())) {
         flags.push({
           code: "BANNED_KEYWORD",
           severity: "block",
@@ -289,10 +332,16 @@ export function auditCandidate(
     }
   }
 
-  // Composition & <15% concept-addition check (only when category rule requires composition)
-  if (rule?.requireComposition) {
+  // Composition & <15% concept-addition check (runs when required OR when composition data is provided)
+  const compositionRequired = Boolean(
+    rule?.requireComposition ||
+      rule?.minCottonPercent !== undefined ||
+      rule?.maxCheapSyntheticPercent !== undefined,
+  );
+  const hasComposition = Boolean(input.composition && input.composition.length > 0);
+  if (compositionRequired || hasComposition) {
     const compSource: FlagSource = fieldSources.requireComposition ?? categoryFlagSource;
-    if (!input.composition || input.composition.length === 0) {
+    if (!hasComposition) {
       missingFields.push("composition");
       followUpQuestions.push("请向客服索要水洗标实拍或完整材质成分百分比。");
       flags.push({
@@ -302,7 +351,8 @@ export function auditCandidate(
         message: "缺少真实成分百分比（Fail-Closed：未见成分表前不可判定 PASS）。",
       });
     } else {
-      const compSum = input.composition.reduce((acc, e) => acc + e.percent, 0);
+      const composition = input.composition!;
+      const compSum = composition.reduce((acc, e) => acc + e.percent, 0);
       if (compSum < 95 || compSum > 105) {
         flags.push({
           code: "INVALID_COMPOSITION_SUM",
@@ -314,7 +364,7 @@ export function auditCandidate(
 
       for (const pf of PREMIUM_FIBERS) {
         if (pf.claimRegex.test(input.title)) {
-          const pct = input.composition
+          const pct = composition
             .filter((e) => pf.fiberRegex.test(e.material))
             .reduce((a, b) => a + b.percent, 0);
           if (pct > 0 && pct < 15) {
@@ -335,11 +385,13 @@ export function auditCandidate(
         }
       }
 
-      if (/纯棉|全棉|100%棉/.test(input.title) || rule.minCottonPercent) {
-        const cottonPct = input.composition
-          .filter((e) => /棉/.test(e.material))
+      const titleClaimsPureCotton = /纯棉|全棉|100%棉/.test(input.title);
+      const hasMinCottonRule = rule?.minCottonPercent !== undefined && rule.minCottonPercent > 0;
+      if (titleClaimsPureCotton || hasMinCottonRule) {
+        const cottonPct = composition
+          .filter((e) => /棉/.test(e.material) && !/(人造|仿|羽绒|太空|珍珠|石)棉/.test(e.material))
           .reduce((a, b) => a + b.percent, 0);
-        const minReq = rule.minCottonPercent ?? 95;
+        const minReq = Math.max(rule?.minCottonPercent ?? 0, titleClaimsPureCotton ? 95 : 0);
         if (cottonPct < minReq) {
           flags.push({
             code: "INSUFFICIENT_COTTON",
@@ -350,8 +402,8 @@ export function auditCandidate(
         }
       }
 
-      if (rule.maxCheapSyntheticPercent !== undefined) {
-        const synPct = input.composition
+      if (rule?.maxCheapSyntheticPercent !== undefined) {
+        const synPct = composition
           .filter((e) => /腈纶|晴纶|聚酯纤维|涤纶/.test(e.material))
           .reduce((a, b) => a + b.percent, 0);
         if (synPct > rule.maxCheapSyntheticPercent) {
@@ -378,10 +430,11 @@ export function auditCandidate(
     }
   }
 
-  // Required specs check
+  // Required specs check (normalizes rule spec keys through METRIC_KEY_ALIASES)
   if (rule?.requiredSpecs?.length) {
     for (const specKey of rule.requiredSpecs) {
-      const val = normSpecs?.[specKey] ?? normMeasurements?.[specKey];
+      const canonicalKey = normalizeMetricKey(specKey);
+      const val = normSpecs?.[canonicalKey] ?? normMeasurements?.[canonicalKey];
       if (val === undefined || val === "") {
         missingFields.push(specKey);
         followUpQuestions.push(`请核实规格字段「${specKey}」。`);
@@ -390,7 +443,8 @@ export function auditCandidate(
   }
 
   // Size chart & numeric range validation
-  if (rule?.requireSizeChart && !input.hasSizeChartEvidence && !normMeasurements) {
+  const hasMeasurements = Boolean(normMeasurements && Object.keys(normMeasurements).length > 0);
+  if (rule?.requireSizeChart && !input.hasSizeChartEvidence && !hasMeasurements) {
     missingFields.push("size_chart");
     followUpQuestions.push("请补齐尺码表（衣长/裤长/大腿围/裤脚宽等平铺数据）。");
     flags.push({
@@ -403,8 +457,9 @@ export function auditCandidate(
 
   if (rule?.numericRanges) {
     for (const [metric, bounds] of Object.entries(rule.numericRanges)) {
-      const rawVal = normMeasurements?.[metric] ?? normSpecs?.[metric];
-      const val = typeof rawVal === "number" ? rawVal : undefined;
+      const canonicalMetric = normalizeMetricKey(metric);
+      const rawVal = normMeasurements?.[canonicalMetric] ?? normSpecs?.[canonicalMetric];
+      const val = typeof rawVal === "number" && Number.isFinite(rawVal) ? rawVal : undefined;
       if (val === undefined) {
         if (!missingFields.includes(metric)) {
           missingFields.push(metric);
@@ -418,14 +473,14 @@ export function auditCandidate(
       const metricSource: FlagSource = fieldSources.numericRanges.get(metric) ?? categoryFlagSource;
       if (bounds.hardMin !== undefined && val < bounds.hardMin) {
         flags.push({
-          code: `HARD_MIN_${metric.toUpperCase()}`,
+          code: `HARD_MIN_${canonicalMetric.toUpperCase()}`,
           severity: "block",
           source: metricSource,
           message: `${metric}=${val}${u} 低于硬底线 ${bounds.hardMin}${u}。`,
         });
       } else if (bounds.hardMax !== undefined && val > bounds.hardMax) {
         flags.push({
-          code: `HARD_MAX_${metric.toUpperCase()}`,
+          code: `HARD_MAX_${canonicalMetric.toUpperCase()}`,
           severity: "block",
           source: metricSource,
           message: `${metric}=${val}${u} 超过硬上限 ${bounds.hardMax}${u}。`,
@@ -435,7 +490,7 @@ export function auditCandidate(
         (bounds.max !== undefined && val > bounds.max)
       ) {
         flags.push({
-          code: `RANGE_WARN_${metric.toUpperCase()}`,
+          code: `RANGE_WARN_${canonicalMetric.toUpperCase()}`,
           severity: "warn",
           source: metricSource,
           message: `${metric}=${val}${u} 略偏离理想区间 [${bounds.min ?? "-"}, ${bounds.max ?? "-"}]${u}。`,

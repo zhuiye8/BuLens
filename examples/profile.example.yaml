@@ -1,15 +1,136 @@
-id: me
-displayName: 我的买手档案（示例）
+categoryRules:
+  desk_fan:
+    bannedKeywords:
+      - 交流电机
+      - 三无
+    budgetCentsRange:
+      - 10000
+      - 30000
+    label: 静音桌面循环扇
+    minTrustTier: T2
+    numericRanges:
+      noise_db:
+        hardMax: 38
+        max: 32
+        unit: dB
+      power_w:
+        hardMax: 35
+        max: 25
+        unit: W
+    requireComposition: false
+    requireSizeChart: false
+    requiredSpecs:
+      - motor_type
+      - noise_db
+      - power_w
+  insole:
+    bannedKeywords:
+      - 七分垫
+      - 半垫
+      - 纯硅胶
+      - 硅胶垫
+    budgetCentsRange:
+      - 3000
+      - 8000
+    label: 隐形增高鞋垫
+    numericRanges:
+      height_cm:
+        hardMax: 2.5
+        hardMin: 1
+        max: 2
+        min: 1.5
+        unit: cm
+    requireComposition: false
+    requireSizeChart: false
+    requiredSpecs:
+      - full_length
+      - material
+  pants:
+    bannedKeywords:
+      - 破洞
+      - 重度猫须
+      - 修身小脚
+      - 紧身
+    budgetCentsRange:
+      - 15000
+      - 40000
+    label: 宽直筒西裤 / 牛仔裤
+    numericRanges:
+      leg_opening_cm:
+        hardMax: 25
+        hardMin: 20
+        max: 23
+        min: 21
+        unit: cm
+      length_cm:
+        hardMax: 104
+        hardMin: 96
+        max: 102
+        min: 98
+        unit: cm
+      thigh_width_cm:
+        hardMin: 32.5
+        max: 37.5
+        min: 33.5
+        unit: cm
+    requireComposition: true
+    requireSizeChart: true
+    requiredSpecs: []
+  tops_midlayer:
+    bannedKeywords:
+      - 大LOGO
+      - 印花
+    budgetCentsRange:
+      - 15000
+      - 40000
+    label: 内搭毛衣 / 卫衣
+    maxCheapSyntheticPercent: 50
+    numericRanges:
+      length_cm:
+        hardMax: 70
+        hardMin: 63
+        max: 68
+        min: 65
+        unit: cm
+    requireComposition: true
+    requireSizeChart: true
+    requiredSpecs: []
 demographics:
   age: 26
-  gender: 男
-  region: 华东
-  heightCm: 175
-  weightKg: 70
-  shoeSize: "42"
   bodyType: 常规体型，偏爱宽松利落版型
+  gender: 男
+  heightCm: 175
+  region: 华东
+  shoeSize: "42"
+  weightKg: 70
+displayName: 我的买手档案（示例）
+globalRules:
+  avoidBrands:
+    - 示例黑名单品牌
+  bannedKeywords:
+    - 三无
+    - 高仿
+    - 尾单
+  minTrustTier: T3
+id: me
+laundry:
+  machineWashOnly: true
+  notes: 优先冷水轻柔机洗；羊毛类自然晾干
+  usesDryer: true
+notes: 优先选择参数透明、售后完善的正规渠道商品。
+preferredChannels:
+  - 京东自营
+  - 天猫官方旗舰店
+principles:
+  - 拒绝虚标与概念添加，先看实测参数再看价格
+  - 3C 家电与入口商品优先官方旗舰店或京东自营
+  - 消耗品一律换算统一单价横向比较
+relation: self
 style:
-  targetVibe: Clean Fit 极简利落，拒绝大 LOGO 与花哨印花
+  avoidStyleTags:
+    - 大LOGO
+    - 印花
+    - 破洞
   existingWardrobe:
     - 深炭灰长款毛呢大衣
     - 浅杏色极简平底鞋
@@ -18,66 +139,8 @@ style:
     - 纯白
     - 深藏青
     - 炭黑色
-  avoidStyleTags:
-    - 大LOGO
-    - 印花
-    - 破洞
-laundry:
-  machineWashOnly: true
-  usesDryer: true
-  notes: 优先冷水轻柔机洗；羊毛类自然晾干
-categoryRules:
-  insole:
-    label: 隐形增高鞋垫
-    budgetCentsRange: [3000, 8000]
-    requiredSpecs: [full_length, material]
-    bannedKeywords: [七分垫, 半垫, 纯硅胶, 硅胶垫]
-    requireComposition: false
-    requireSizeChart: false
-    numericRanges:
-      height_cm:
-        min: 1.5
-        max: 2.0
-        hardMin: 1.0
-        hardMax: 2.5
-        unit: cm
-  tops_midlayer:
-    label: 内搭毛衣 / 卫衣
-    budgetCentsRange: [15000, 40000]
-    requiredSpecs: []
-    bannedKeywords: [大LOGO, 印花]
-    requireComposition: true
-    requireSizeChart: true
-    maxCheapSyntheticPercent: 50
-    numericRanges:
-      length_cm:
-        min: 65
-        max: 68
-        hardMin: 63
-        hardMax: 70
-        unit: cm
-  pants:
-    label: 宽直筒西裤 / 牛仔裤
-    budgetCentsRange: [15000, 40000]
-    requiredSpecs: []
-    bannedKeywords: [破洞, 重度猫须, 修身小脚, 紧身]
-    requireComposition: true
-    requireSizeChart: true
-    numericRanges:
-      length_cm:
-        min: 98
-        max: 102
-        hardMin: 96
-        hardMax: 104
-        unit: cm
-      leg_opening_cm:
-        min: 21
-        max: 23
-        hardMin: 20
-        hardMax: 25
-        unit: cm
-      thigh_width_cm:
-        min: 33.5
-        max: 37.5
-        hardMin: 32.5
-        unit: cm
+  targetVibe: Clean Fit 极简利落，拒绝大 LOGO 与花哨印花
+trustedBrands:
+  - 优衣库
+  - 松下
+  - 美的

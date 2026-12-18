@@ -115,15 +115,21 @@ export function createDefaultCleanFitProfile(): ShoppingProfile {
   });
 }
 
-/** Recursively sorts object keys alphabetically for 100% deterministic Prompt-Cache-friendly output. */
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Recursively sorts object keys by deterministic UTF-16 code units for 100% locale-independent Prompt-Cache-friendly output. */
 export function sortObjectKeys<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((v) => sortObjectKeys(v)) as T;
   }
   if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-      a.localeCompare(b),
-    );
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([k]) => !FORBIDDEN_KEYS.has(k))
+      .sort(([a], [b]) => compareCodeUnits(a, b));
     const out: Record<string, unknown> = {};
     for (const [k, v] of entries) {
       if (v !== undefined) {
@@ -201,8 +207,6 @@ export function validateDistillPatch(
   return { ok: true };
 }
 
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === "object" && !Array.isArray(val);
 }
@@ -221,7 +225,7 @@ function mergeDefinedShallow<T extends Record<string, unknown>>(
   return out as T;
 }
 
-function mergeCategoryConstraintPatch(
+export function mergeCategoryConstraintPatch(
   existing: Record<string, unknown> | undefined,
   patch: CategoryConstraintPatch,
 ): Record<string, unknown> {
@@ -277,7 +281,7 @@ function collectDiff(
 
   if (before === undefined && after !== undefined) {
     if (isPlainObject(after) && Object.keys(after).length > 0) {
-      for (const key of Object.keys(after).sort((a, b) => a.localeCompare(b))) {
+      for (const key of Object.keys(after).sort(compareCodeUnits)) {
         const nextPath = prefix ? `${prefix}.${key}` : key;
         collectDiff(undefined, after[key], nextPath, out);
       }
@@ -289,7 +293,7 @@ function collectDiff(
 
   if (isPlainObject(before) && isPlainObject(after)) {
     const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-    for (const key of [...keys].sort((a, b) => a.localeCompare(b))) {
+    for (const key of [...keys].sort(compareCodeUnits)) {
       const nextPath = prefix ? `${prefix}.${key}` : key;
       collectDiff(before[key], after[key], nextPath, out);
     }
@@ -319,7 +323,7 @@ export function applyProfilePatch(
   }
 
   const normalizedBefore = sortObjectKeys(ShoppingProfileSchema.parse(existing));
-  const draft = JSON.parse(JSON.stringify(normalizedBefore)) as Record<string, unknown>;
+  const draft = structuredClone(normalizedBefore) as Record<string, unknown>;
 
   if (validPatch.displayName !== undefined) draft.displayName = validPatch.displayName;
   if (validPatch.relation !== undefined) draft.relation = validPatch.relation;
@@ -398,10 +402,22 @@ export function saveProfileAtomic(profilePath: string, profile: ShoppingProfile)
   const sorted = sortObjectKeys(validated);
   const dir = path.dirname(profilePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${profilePath}.tmp.${process.pid}.${Date.now()}`;
+  const tmpPath = `${profilePath}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}`;
   const yamlText = YAML.stringify(sorted, { lineWidth: 120 });
-  fs.writeFileSync(tmpPath, yamlText, "utf-8");
-  fs.renameSync(tmpPath, profilePath);
+  let renamed = false;
+  try {
+    fs.writeFileSync(tmpPath, yamlText, "utf-8");
+    fs.renameSync(tmpPath, profilePath);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
   return sorted;
 }
 
@@ -413,7 +429,9 @@ export function sanitizeProfileId(raw: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9_\-\u4e00-\u9fa5]/g, "_")
     .replace(/_+/g, "_")
-    .replace(/^_|_$/g, "");
+    .replace(/^_|_$/g, "")
+    .slice(0, 64)
+    .replace(/_+$/, "");
   return cleaned || `member_${Date.now()}`;
 }
 
@@ -476,9 +494,21 @@ export class ProfileStore {
     if (!fs.existsSync(target)) {
       throw new Error(`Profile "${safeId}" does not exist`);
     }
-    const tmp = `${this.activeMetaPath}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify({ activeId: safeId }, null, 2), "utf-8");
-    fs.renameSync(tmp, this.activeMetaPath);
+    const tmp = `${this.activeMetaPath}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}`;
+    let renamed = false;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ activeId: safeId }, null, 2), "utf-8");
+      fs.renameSync(tmp, this.activeMetaPath);
+      renamed = true;
+    } finally {
+      if (!renamed) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
     return loadProfile(target, this.seed);
   }
 
@@ -497,11 +527,11 @@ export class ProfileStore {
         // skip malformed external files safely
       }
     }
-    // Always place "me" first, then alphabetical by id
+    // Always place "me" first, then deterministic code-unit order by id
     profiles.sort((a, b) => {
       if (a.id === "me" && b.id !== "me") return -1;
       if (b.id === "me" && a.id !== "me") return 1;
-      return a.id.localeCompare(b.id);
+      return compareCodeUnits(a.id, b.id);
     });
     return { activeProfileId: this.getActiveProfileId(), profiles };
   }
@@ -597,8 +627,9 @@ export class ProfileStore {
     }
     const file = this.fileFor(safeId);
     if (!fs.existsSync(file)) return false;
+    const wasActive = this.getActiveProfileId() === safeId;
     fs.unlinkSync(file);
-    if (this.getActiveProfileId() === safeId) {
+    if (wasActive) {
       this.setActiveProfileId("me");
     }
     return true;
@@ -614,19 +645,29 @@ export class ProfileStore {
     diffs: Record<string, ProfileDiffEntry[]>;
   } {
     const { profiles } = this.listProfiles();
-    const updatedIds: string[] = [];
-    const createdIds: string[] = [];
+    const byId = new Map<string, ShoppingProfile>(profiles.map((p) => [p.id, p]));
+    const updatedIdSet = new Set<string>();
+    const createdIdSet = new Set<string>();
     const diffs: Record<string, ProfileDiffEntry[]> = {};
 
     for (const imp of imported) {
-      const isSelf = /^(自己|我自己|本人|me)$/i.test(imp.name.trim());
-      const existing = isSelf
-        ? profiles.find((p) => p.id === "me")
-        : profiles.find(
-            (p) =>
-              p.displayName.trim() === imp.name.trim() ||
-              p.id === sanitizeProfileId(imp.name),
-          );
+      const trimmedName = imp.name.trim();
+      const isSelf = /^(自己|我自己|本人|me)$/i.test(trimmedName);
+      const safeNameId = sanitizeProfileId(trimmedName);
+      let existing: ShoppingProfile | undefined;
+      if (isSelf) {
+        existing = byId.get("me");
+      } else {
+        existing = byId.get(safeNameId);
+        if (!existing) {
+          for (const p of byId.values()) {
+            if (p.displayName.trim() === trimmedName) {
+              existing = p;
+              break;
+            }
+          }
+        }
+      }
 
       const importedDemo: Record<string, unknown> = {};
       if (imp.gender !== undefined) importedDemo.gender = imp.gender;
@@ -644,23 +685,26 @@ export class ProfileStore {
         const { profile: merged, diff } = applyProfilePatch(existing, {
           demographics: importedDemo as ProfilePatch["demographics"],
         });
-        this.saveProfile(merged);
-        updatedIds.push(merged.id);
-        diffs[merged.id] = diff;
+        const saved = this.saveProfile(merged);
+        byId.set(saved.id, saved);
+        if (!createdIdSet.has(saved.id)) {
+          updatedIdSet.add(saved.id);
+        }
+        diffs[saved.id] = [...(diffs[saved.id] ?? []), ...diff];
       } else {
-        const newId = sanitizeProfileId(imp.name);
         const created = ShoppingProfileSchema.parse({
-          id: newId,
-          displayName: imp.name.trim(),
+          id: safeNameId,
+          displayName: trimmedName,
           relation: "family",
           demographics: importedDemo,
           categoryRules: {},
           notes: `已从 ${imp.source.toUpperCase()} 尺码中心导入`,
         });
-        this.saveProfile(created);
-        createdIds.push(created.id);
-        diffs[created.id] = [
-          { path: "displayName", op: "add", after: created.displayName },
+        const saved = this.saveProfile(created);
+        byId.set(saved.id, saved);
+        createdIdSet.add(saved.id);
+        diffs[saved.id] = [
+          { path: "displayName", op: "add", after: saved.displayName },
           ...Object.entries(importedDemo).map(([k, v]) => ({
             path: `demographics.${k}`,
             op: "add" as const,
@@ -670,6 +714,10 @@ export class ProfileStore {
       }
     }
 
-    return { updatedIds, createdIds, diffs };
+    return {
+      updatedIds: [...updatedIdSet],
+      createdIds: [...createdIdSet],
+      diffs,
+    };
   }
 }

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright-core";
@@ -13,7 +14,7 @@ import {
   type Voucher,
   type WalletSnapshot,
 } from "@buylens/core";
-import type { ShoppingCdpClient } from "./cdp-client.js";
+import { guessPlatformFromUrl, type ShoppingCdpClient } from "./cdp-client.js";
 import { TtlCache } from "./cache.js";
 import {
   assertPlatformUrl,
@@ -25,6 +26,48 @@ import {
 const syncCache = new TtlCache<SyncAccountResult>(180_000, 8);
 const searchCache = new TtlCache<SearchFunnelResult>(300_000, 32);
 const inspectCache = new TtlCache<InspectItemResult>(300_000, 48);
+
+function clientCacheScope(client: ShoppingCdpClient): string {
+  return client.cdpUrl || "default";
+}
+
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+export function sanitizeEvidenceDirName(rawId?: string): string {
+  if (!rawId || !rawId.trim()) {
+    return `item_${Date.now()}`;
+  }
+  const trimmed = rawId.trim();
+  const cleaned = trimmed
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 38);
+  const hash = crypto.createHash("sha256").update(trimmed).digest("hex").slice(0, 8);
+  if (!cleaned || !/[a-zA-Z0-9]/.test(cleaned)) {
+    return `item_${hash}`;
+  }
+  const base = WINDOWS_RESERVED_BASENAME_RE.test(cleaned) ? `item_${cleaned}` : cleaned;
+  // Preserve human-readable clean ASCII IDs; disambiguate with hash when characters were stripped/truncated
+  if (cleaned !== trimmed) {
+    return `${base}_${hash}`;
+  }
+  return base;
+}
+
+async function safeCloseWorkingPage(client: ShoppingCdpClient, page: Page): Promise<void> {
+  if (typeof client.closeWorkingPage === "function") {
+    await client.closeWorkingPage(page);
+  } else {
+    await page.close().catch(() => {});
+  }
+}
+
+async function safeReleasePageForHuman(client: ShoppingCdpClient, page: Page): Promise<void> {
+  if (typeof client.releaseWorkingPageForHuman === "function") {
+    await client.releaseWorkingPageForHuman(page);
+  }
+}
 
 export function clearBrowserCaches(): void {
   syncCache.invalidate();
@@ -103,8 +146,7 @@ export function parseVouchersFromText(
   platform: Platform,
   now: Date = new Date(),
 ): Voucher[] {
-  const vouchers: Voucher[] = [];
-  const seen = new Set<string>();
+  const byKey = new Map<string, Voucher>();
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -119,11 +161,14 @@ export function parseVouchersFromText(
     let minYuan = 0;
     let discYuan = 0;
     let cardContext = "";
+    let isNoThreshold = false;
 
     // Pattern A: single line "满 X (元)? 减 Y"
     const mDirect = cur.match(/满\s*(\d+(?:\.\d+)?)\s*元?\s*减\s*(\d+(?:\.\d+)?)/);
     // Pattern B: current line is "满 X 元?可用", preceding 1 line holds "¥ Y"
     const mThresh = cur.match(/满\s*(\d+(?:\.\d+)?)\s*元?\s*可用/);
+    // Pattern C: unconditional red packet / voucher ("无门槛" + "¥ Y")
+    const mNoThresh = /无门槛(?:可用|使用|红包|券)?/.test(cur);
 
     if (mDirect) {
       minYuan = Number(mDirect[1]);
@@ -135,6 +180,13 @@ export function parseVouchersFromText(
       if (!mAmount) continue;
       discYuan = Number(mAmount[1]!.replace(/\s+/g, ""));
       cardContext = `${prev2} ${prev1} ${cur} ${next1}`;
+    } else if (mNoThresh) {
+      minYuan = 0;
+      const mAmount = `${prev1} ${cur}`.match(/[¥￥]\s*(\d+(?:\s*\.\s*\d+)?)/);
+      if (!mAmount) continue;
+      discYuan = Number(mAmount[1]!.replace(/\s+/g, ""));
+      cardContext = `${prev2} ${prev1} ${cur} ${next1}`;
+      isNoThreshold = true;
     } else {
       continue;
     }
@@ -175,25 +227,34 @@ export function parseVouchersFromText(
       }
     }
 
+    const amountDesc = isNoThreshold ? `无门槛减${discYuan}` : `满${minYuan}减${discYuan}`;
     const label = /88VIP/i.test(cardContext)
-      ? `88VIP消费券 满${minYuan}减${discYuan}`
+      ? `88VIP消费券 ${amountDesc}`
       : /百亿补贴/.test(cardContext)
-        ? `百亿补贴红包 满${minYuan}减${discYuan}`
+        ? `百亿补贴红包 ${amountDesc}`
         : /PLUS/i.test(cardContext)
-          ? `JD PLUS券 满${minYuan}减${discYuan}`
+          ? `JD PLUS券 ${amountDesc}`
           : scope === "appliance"
-            ? `家电数码消费券 满${minYuan}减${discYuan}`
+            ? `家电数码消费券 ${amountDesc}`
             : scope === "supermarket"
-              ? `天猫超市券 满${minYuan}减${discYuan}`
+              ? `天猫超市券 ${amountDesc}`
               : scope === "store"
-                ? `店铺优惠券 满${minYuan}减${discYuan}`
-                : `平台券 满${minYuan}减${discYuan}`;
+                ? `店铺优惠券 ${amountDesc}`
+                : isNoThreshold
+                  ? `平台无门槛红包 ¥${discYuan}`
+                  : `平台券 ${amountDesc}`;
 
     const key = `${platform}:${scope}:${minSpendCents}:${discountCents}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.quantity = Math.min(10, existing.quantity + 1);
+      if (!existing.expiresAt && expiresAt) {
+        existing.expiresAt = expiresAt;
+      }
+      continue;
+    }
 
-    vouchers.push({
+    byKey.set(key, {
       id: `${platform}_${scope}_${minSpendCents}_${discountCents}`,
       name: label,
       platform,
@@ -210,7 +271,7 @@ export function parseVouchersFromText(
     });
   }
 
-  return vouchers;
+  return Array.from(byKey.values());
 }
 
 /**
@@ -233,7 +294,7 @@ export function parseJdVouchersFromText(rawText: string): Voucher[] {
     const fixedMatch = tail.match(/[¥￥]\s*(\d+(?:\.\d+)?)\s*(东券|京券|运费券)/);
     const rateMatch = tail.match(/(\d+(?:\.\d+)?)\s*折\s*(东券|京券)/);
     if (!fixedMatch && !rateMatch) continue;
-    if (fixedMatch?.[2] === "运费券") continue;
+    if (!rateMatch && fixedMatch?.[2] === "运费券") continue;
 
     const minMatch = tail.match(/满\s*(\d+(?:\.\d+)?)\s*可用/);
     const minSpendCents = minMatch ? yuanToCents(minMatch[1]) : 0;
@@ -275,7 +336,7 @@ export function parseJdVouchersFromText(rawText: string): Voucher[] {
 
     const stackableWithCrossStore = !/不可与满减\/满折等促销叠加|不可与满减/.test(tail);
     const thresholdUsesPostStore = /京东价满足券门槛可用/.test(tail);
-    const stackableWithMember = !/不可与PLUS|超级补贴/.test(tail);
+    const stackableWithMember = !/不可与[^，。\r\n]*(?:PLUS|超级补贴)/i.test(tail);
 
     const name = categoryHint ? `${baseTitle}（${categoryHint}）` : baseTitle;
     const key = `jd:${scope}:${minSpendCents}:${discountCents}:${discountRate ?? ""}:${categoryHint ?? ""}`;
@@ -320,8 +381,9 @@ export async function syncAccountViaCdp(
 ): Promise<SyncAccountResult> {
   const startedAt = Date.now();
   const normPlatform = platform === "tmall" ? "taobao" : platform;
+  const cacheKey = `${clientCacheScope(client)}|${normPlatform}`;
   if (!options.forceRefresh) {
-    const hit = syncCache.get(normPlatform);
+    const hit = syncCache.get(cacheKey);
     if (hit) {
       return {
         ...hit.value,
@@ -332,18 +394,21 @@ export async function syncAccountViaCdp(
   }
 
   const fastMode = options.fastMode ?? true;
+  let partialBlocked = false;
 
   const result = await client.withBrowserContext(async (context) => {
     const rawNotes: string[] = [];
 
     if (normPlatform === "taobao") {
-      // Parallelize independent read-only coupon wallet + cart sync!
-      const [couponRes, cartRes] = await Promise.all([
+      // Parallelize independent read-only coupon wallet + cart sync using allSettled
+      // so both tabs always complete cleanup before releasing the CDP mutex.
+      const [couponSettled, cartSettled] = await Promise.allSettled([
         (async () => {
           const { page, created } = await client.findOrOpenTab(
             context,
             /i\.taobao\.com\/my_itaobao\/coupon/i,
           );
+          let keepOpenForHuman = false;
           try {
             const risk1 = await client.safeNavigateAndCheck(
               page,
@@ -351,6 +416,8 @@ export async function syncAccountViaCdp(
               { readySelector: "text=优惠券", readyTimeoutMs: 3500, settleMs: 250, fastMode },
             );
             if (risk1.blocked) {
+              keepOpenForHuman = true;
+              await safeReleasePageForHuman(client, page);
               return { blocked: true as const, reason: risk1.reason, couponText: "", redPacketText: "" };
             }
             const couponText = await capturePageText(page);
@@ -372,11 +439,12 @@ export async function syncAccountViaCdp(
             }
             return { blocked: false as const, couponText, redPacketText };
           } finally {
-            if (created) await page.close().catch(() => {});
+            if (created && !keepOpenForHuman) await safeCloseWorkingPage(client, page);
           }
         })(),
         (async () => {
           const cartTab = await client.findOrOpenTab(context, /cart\.taobao\.com/i);
+          let keepOpenForHuman = false;
           try {
             const risk2 = await client.safeNavigateAndCheck(
               cartTab.page,
@@ -384,7 +452,23 @@ export async function syncAccountViaCdp(
               { readySelector: 'a[href*="item.htm"]', readyTimeoutMs: 3800, settleMs: 250, fastMode },
             );
             if (risk2.blocked) {
-              return { blocked: true as const, reason: risk2.reason, cartText: "", extractedCart: [] as Array<{ title: string; href: string; sku: string; observedPrice: string; listedPrice: string; tags: string[] }> };
+              keepOpenForHuman = true;
+              await safeReleasePageForHuman(client, cartTab.page);
+              return {
+                blocked: true as const,
+                reason: risk2.reason,
+                cartText: "",
+                extractedCart: [] as Array<{
+                  title: string;
+                  href: string;
+                  shopName: string;
+                  sku: string;
+                  qty: number;
+                  observedPrice: string;
+                  listedPrice: string;
+                  tags: string[];
+                }>,
+              };
             }
             const cartText = await capturePageText(cartTab.page);
             const extractedCart = await cartTab.page
@@ -396,18 +480,25 @@ export async function syncAccountViaCdp(
                 const items: Array<{
                   title: string;
                   href: string;
+                  shopName: string;
                   sku: string;
+                  qty: number;
                   observedPrice: string;
                   listedPrice: string;
                   tags: string[];
                 }> = [];
 
                 for (const a of links) {
-                  const href = (a.href || "").split("&")[0] || "";
-                  if (!href || seen.has(href)) continue;
+                  const rawHref = a.href || "";
+                  if (!rawHref) continue;
+                  const idMatch = rawHref.match(/[?&]id=(\d{6,})/);
+                  const canonHref = idMatch
+                    ? `${rawHref.includes("tmall") ? "https://detail.tmall.com/item.htm" : "https://item.taobao.com/item.htm"}?id=${idMatch[1]}`
+                    : rawHref.split("#")[0] || "";
+                  if (!canonHref) continue;
+
                   const title = (a.innerText || a.getAttribute("title") || "").trim();
                   if (title.length < 6) continue;
-                  seen.add(href);
 
                   let box: HTMLElement | null = a;
                   for (let d = 0; d < 7 && box?.parentElement; d++) {
@@ -416,6 +507,13 @@ export async function syncAccountViaCdp(
                     box = box.parentElement;
                   }
                   const text = (box?.innerText || "").replace(/\s+/g, " ");
+                  const skuMatch = text.match(
+                    /((?:尺码|颜色分类|净含量|存储容量|大小|尺寸)[:：][^¥￥]{2,60})/,
+                  );
+                  const sku = skuMatch?.[1]?.trim() || "";
+                  const dedupeKey = `${canonHref}|${sku}`;
+                  if (seen.has(dedupeKey)) continue;
+
                   const cleanedText = text.replace(
                     /距加入降\s*[¥￥]\s*\d+(?:\s*\.\s*\d{1,2})?/g,
                     "",
@@ -428,15 +526,40 @@ export async function syncAccountViaCdp(
                     .filter((p) => Number.isFinite(p.num) && p.num > 0);
                   if (cleanPrices.length === 0) continue;
 
-                  const observedPrice = cleanPrices[0]!.str;
-                  const listedPrice =
-                    cleanPrices.length > 1
-                      ? cleanPrices[cleanPrices.length - 1]!.str
-                      : observedPrice;
+                  // Extract quantity from input inside the cart row when available
+                  let qty = 1;
+                  const qtyInput = box?.querySelector(
+                    'input[type="text"], input[type="number"], input[class*="amount"], input[class*="count"]',
+                  ) as HTMLInputElement | null;
+                  if (qtyInput?.value) {
+                    const parsedQty = Number.parseInt(qtyInput.value.trim(), 10);
+                    if (Number.isFinite(parsedQty) && parsedQty >= 1 && parsedQty <= 99) {
+                      qty = parsedQty;
+                    }
+                  }
 
-                  const skuMatch = text.match(
-                    /((?:尺码|颜色分类|净含量|存储容量|大小|尺寸)[:：][^¥￥]{2,60})/,
-                  );
+                  // Avoid mixing subtotal when qty > 1: use min/max from the first two unit-price candidates
+                  const unitPricePool = qty > 1 ? cleanPrices.slice(0, 2) : cleanPrices;
+                  const minPriceObj = unitPricePool.reduce((acc, p) => (p.num < acc.num ? p : acc));
+                  const maxPriceObj = unitPricePool.reduce((acc, p) => (p.num > acc.num ? p : acc));
+                  const observedPrice = minPriceObj.str;
+                  const listedPrice = maxPriceObj.str;
+
+                  // Walk up to find enclosing shop header/name
+                  let shopName = "";
+                  let groupEl: HTMLElement | null = box?.parentElement ?? null;
+                  for (let d = 0; d < 6 && groupEl; d++) {
+                    const shopEl = groupEl.querySelector(
+                      '[class*="shopName"], [class*="ShopName"], [class*="storeName"], a[href*="store.taobao.com"], a[href*="shop"]',
+                    );
+                    const candidateShop = (shopEl?.textContent || "").replace(/\s+/g, " ").trim();
+                    if (candidateShop.length >= 2 && candidateShop.length <= 50 && candidateShop !== title) {
+                      shopName = candidateShop;
+                      break;
+                    }
+                    groupEl = groupEl.parentElement;
+                  }
+
                   const tags: string[] = [];
                   for (const tag of [
                     "官方立减",
@@ -452,10 +575,13 @@ export async function syncAccountViaCdp(
                     if (text.includes(tag)) tags.push(tag);
                   }
 
+                  seen.add(dedupeKey);
                   items.push({
                     title: title.slice(0, 120),
-                    href,
-                    sku: skuMatch?.[1]?.trim() || "",
+                    href: canonHref,
+                    shopName: shopName || "淘宝/天猫店铺",
+                    sku,
+                    qty,
                     observedPrice,
                     listedPrice,
                     tags,
@@ -467,10 +593,15 @@ export async function syncAccountViaCdp(
               .catch(() => []);
             return { blocked: false as const, cartText, extractedCart };
           } finally {
-            if (cartTab.created) await cartTab.page.close().catch(() => {});
+            if (cartTab.created && !keepOpenForHuman) await safeCloseWorkingPage(client, cartTab.page);
           }
         })(),
       ]);
+
+      if (couponSettled.status === "rejected") throw couponSettled.reason;
+      if (cartSettled.status === "rejected") throw cartSettled.reason;
+      const couponRes = couponSettled.value;
+      const cartRes = cartSettled.value;
 
       if (couponRes.blocked) {
         return {
@@ -481,13 +612,26 @@ export async function syncAccountViaCdp(
         };
       }
 
-      const vouchers = [
+      // Merge vouchers across redPacket + coupon tabs without double-counting overlapping IDs,
+      // while preserving genuine within-tab duplicate counts.
+      const mergedVouchers = new Map<string, Voucher>();
+      for (const v of [
         ...parseVouchersFromText(couponRes.redPacketText, "taobao"),
         ...parseVouchersFromText(couponRes.couponText, "taobao"),
-      ].filter((v, idx, arr) => arr.findIndex((x) => x.id === v.id) === idx);
+      ]) {
+        const existing = mergedVouchers.get(v.id);
+        if (!existing) {
+          mergedVouchers.set(v.id, v);
+        } else {
+          existing.quantity = Math.max(existing.quantity, v.quantity);
+          if (!existing.expiresAt && v.expiresAt) existing.expiresAt = v.expiresAt;
+        }
+      }
+      const vouchers = Array.from(mergedVouchers.values());
 
       if (cartRes.blocked) {
-        rawNotes.push(`购物车触发验证，仅同步卡券包：${cartRes.reason}`);
+        partialBlocked = true;
+        rawNotes.push(`购物车触发验证，仅同步卡券包（未写入缓存，验证后可重新同步）：${cartRes.reason}`);
       }
 
       const is88Vip = /88VIP/i.test(
@@ -501,15 +645,18 @@ export async function syncAccountViaCdp(
       const cartItems: CheckoutItemInput[] = cartRes.extractedCart.map((c, idx) => {
         const listedCents = yuanToCents(c.listedPrice);
         const obsCents = yuanToCents(c.observedPrice);
+        const detectedPlat = guessPlatformFromUrl(c.href);
+        const itemPlatform: Platform =
+          detectedPlat === "taobao" || detectedPlat === "tmall" ? detectedPlat : "tmall";
         return {
           id: `tb_cart_${idx + 1}`,
           title: c.title,
-          platform: "tmall" as const,
-          shopName: "淘宝/天猫店铺",
+          platform: itemPlatform,
+          shopName: c.shopName || "淘宝/天猫店铺",
           sku: c.sku || undefined,
-          qty: 1,
+          qty: c.qty,
           listedPriceCents: Math.max(listedCents, obsCents),
-          storeDiscountCents: Math.max(0, listedCents - obsCents),
+          storeDiscountCents: Math.max(0, listedCents - obsCents) * c.qty,
           officialInstantOffCents: 0,
           storeCouponCents: 0,
           storeCouponMinSpendCents: 0,
@@ -520,7 +667,7 @@ export async function syncAccountViaCdp(
           voucherScope: "physical" as const,
           crossStoreEligible: false,
           shippingCents: 0,
-          observedTotalCents: obsCents,
+          observedTotalCents: obsCents * c.qty,
           returnUncertain: false,
           isFiller: false,
         };
@@ -545,42 +692,57 @@ export async function syncAccountViaCdp(
         cartItems,
         rawNotes: [
           ...rawNotes,
-          `解析到 ${vouchers.length} 张可用券，${cartItems.length} 件购物车商品。`,
+          `解析到 ${vouchers.length} 类可用券，${cartItems.length} 件购物车商品。`,
         ],
       };
     }
 
-    // JD account sync: parallelize home + quan (cart sequentially if needed to be gentle on JD rate limits)
-    const [homeRes, quanRes] = await Promise.all([
+    // JD account sync: parallelize home + quan with allSettled so mutex is never released while a tab is in-flight
+    const [homeSettled, quanSettled] = await Promise.allSettled([
       (async () => {
         const homeTab = await client.findOrOpenTab(context, /home\.jd\.com/i);
+        let keepOpenForHuman = false;
         try {
           const riskHome = await client.safeNavigateAndCheck(
             homeTab.page,
             "https://home.jd.com/",
             { readySelector: "text=京豆", readyTimeoutMs: 3500, settleMs: 200, fastMode },
           );
-          if (riskHome.blocked) return { blocked: true as const, reason: riskHome.reason, text: "" };
+          if (riskHome.blocked) {
+            keepOpenForHuman = true;
+            await safeReleasePageForHuman(client, homeTab.page);
+            return { blocked: true as const, reason: riskHome.reason, text: "" };
+          }
           return { blocked: false as const, text: await capturePageText(homeTab.page) };
         } finally {
-          if (homeTab.created) await homeTab.page.close().catch(() => {});
+          if (homeTab.created && !keepOpenForHuman) await safeCloseWorkingPage(client, homeTab.page);
         }
       })(),
       (async () => {
         const { page, created } = await client.findOrOpenTab(context, /quan\.jd\.com/i);
+        let keepOpenForHuman = false;
         try {
           const risk = await client.safeNavigateAndCheck(
             page,
             "https://quan.jd.com/user_quan.action",
             { readySelector: "text=立即使用", readyTimeoutMs: 3500, settleMs: 200, fastMode },
           );
-          if (risk.blocked) return { blocked: true as const, reason: risk.reason, text: "" };
+          if (risk.blocked) {
+            keepOpenForHuman = true;
+            await safeReleasePageForHuman(client, page);
+            return { blocked: true as const, reason: risk.reason, text: "" };
+          }
           return { blocked: false as const, text: await capturePageText(page) };
         } finally {
-          if (created) await page.close().catch(() => {});
+          if (created && !keepOpenForHuman) await safeCloseWorkingPage(client, page);
         }
       })(),
     ]);
+
+    if (homeSettled.status === "rejected") throw homeSettled.reason;
+    if (quanSettled.status === "rejected") throw quanSettled.reason;
+    const homeRes = homeSettled.value;
+    const quanRes = quanSettled.value;
 
     if (homeRes.blocked) {
       return {
@@ -599,7 +761,15 @@ export async function syncAccountViaCdp(
       };
     }
 
-    const isPlus = /PLUS会员|PLUS到手价|尊贵会员身份/.test(homeRes.text);
+    // Avoid false positives on non-PLUS upsell banners ("开通PLUS会员" / "成为PLUS")
+    const cleanedHome = homeRes.text.replace(
+      /(?:立即|免费|去)?(?:开通|成为|升级|加入)\s*PLUS(?:会员)?/gi,
+      "",
+    );
+    const hasUpsellCta = /(?:立即|免费|去)?(?:开通|成为)\s*PLUS/i.test(homeRes.text);
+    const isPlus =
+      /尊贵会员身份|PLUS会员\s*(?:到期|有效期|已省|专享权益)|已开通\s*PLUS/i.test(cleanedHome) ||
+      (!hasUpsellCta && /PLUS会员/.test(cleanedHome));
     let coinBalanceCents = 0;
     const beanMatch = homeRes.text.match(/(\d{1,7})\s*(?:\r?\n\s*赚更多\s*)?\r?\n\s*京豆/);
     if (beanMatch?.[1]) {
@@ -630,7 +800,7 @@ export async function syncAccountViaCdp(
       cartItems: [],
       rawNotes: [
         ...rawNotes,
-        `京东同步完成：PLUS=${isPlus ? "已开通" : "未开通"}，解析到 ${vouchers.length} 类可用东券。`,
+        `京东同步完成：PLUS=${isPlus ? "已开通" : "未开通"}，解析到 ${vouchers.length} 类可用东券（京东购物车暂未自动同步）。`,
       ],
     };
   });
@@ -640,8 +810,8 @@ export async function syncAccountViaCdp(
     cached: false,
     elapsedMs: Date.now() - startedAt,
   };
-  if (finalRes.status === "OK") {
-    syncCache.set(normPlatform, finalRes);
+  if (finalRes.status === "OK" && !partialBlocked) {
+    syncCache.set(cacheKey, finalRes);
   }
   return finalRes;
 }
@@ -663,12 +833,16 @@ export async function searchFunnelViaCdp(
   params: SearchFunnelParams,
 ): Promise<SearchFunnelResult> {
   const startedAt = Date.now();
+  const normalizedBanned = params.bannedKeywords
+    ? [...new Set(params.bannedKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean))].sort()
+    : undefined;
   const cacheKey = JSON.stringify({
+    cdp: clientCacheScope(client),
     p: params.platform,
     q: params.query.trim(),
     min: params.minPriceCents,
     max: params.maxPriceCents,
-    ban: params.bannedKeywords,
+    ban: normalizedBanned,
     tier: params.minTrustTier,
     lim: params.maxResults,
   });
@@ -684,7 +858,7 @@ export async function searchFunnelViaCdp(
     }
   }
 
-  client.budget.consumeSearch();
+  client.budget.assertCanSearch();
   const fastMode = params.fastMode ?? true;
 
   const searchUrl =
@@ -693,7 +867,9 @@ export async function searchFunnelViaCdp(
       : `https://s.taobao.com/search?q=${encodeURIComponent(params.query)}${params.platform === "tmall" ? "&tab=mall" : ""}`;
 
   const result = await client.withBrowserContext(async (context) => {
+    client.budget.consumeSearch();
     const page = await client.openWorkingPage(context, true);
+    let keepOpenForHuman = false;
     try {
       const readySelector =
         params.platform === "jd"
@@ -706,6 +882,9 @@ export async function searchFunnelViaCdp(
         fastMode,
       });
       if (risk.blocked) {
+        client.budget.refundSearch();
+        keepOpenForHuman = true;
+        await safeReleasePageForHuman(client, page);
         return {
           status: "NEED_HUMAN" as const,
           platform: params.platform,
@@ -762,7 +941,13 @@ export async function searchFunnelViaCdp(
               const text = (card.innerText || "").trim();
               if (text.length < 15) continue;
 
-              const priceMatch = text.match(/[¥￥]\s*(\d+(?:\s*\.\s*\d{1,2})?)/);
+              const priceEl = card.querySelector('.p-price, [class*="price"]');
+              const priceSourceText =
+                (priceEl?.textContent || "").trim() ||
+                text.replace(/(?:立减|满\d+减|省|减|降)\s*[¥￥]\s*\d+(?:\s*\.\s*\d{1,2})?/g, "");
+              const priceMatch =
+                priceSourceText.match(/[¥￥]\s*(\d+(?:\s*\.\s*\d{1,2})?)/) ??
+                text.match(/[¥￥]\s*(\d+(?:\s*\.\s*\d{1,2})?)/);
               if (!priceMatch) continue;
               const priceText = (priceMatch[1] || "0").replace(/\s+/g, "");
 
@@ -828,12 +1013,12 @@ export async function searchFunnelViaCdp(
             const rawHref = anchor?.href || "";
             if (!rawHref) continue;
 
-            // Normalize item URL when possible; keep unique key by item id or href prefix
+            // Normalize item URL when possible; keep full cleanUrl as dedupe key when id is absent
             const idMatch = rawHref.match(/[?&]id=(\d{6,})/);
             const cleanUrl = idMatch
               ? `${rawHref.includes("tmall") ? "https://detail.tmall.com/item.htm" : "https://item.taobao.com/item.htm"}?id=${idMatch[1]}`
               : rawHref.split("#")[0] || rawHref;
-            const dedupeKey = idMatch ? idMatch[1]! : cleanUrl.slice(0, 90);
+            const dedupeKey = idMatch ? idMatch[1]! : cleanUrl;
             if (seenKey.has(dedupeKey)) continue;
 
             const text = (card.innerText || "").trim();
@@ -857,12 +1042,12 @@ export async function searchFunnelViaCdp(
               ) || "";
             if (!title) continue;
 
-            // Prefer dedicated shopName element; strip badges like "回头客10万", "6年老店", "天猫" (with or without space)
+            // Prefer dedicated shopName element; strip all stacked badge prefixes (e.g. "天猫 6年老店 ...")
             const shopEl = card.querySelector('[class*="shopName"], [class*="ShopName"]');
             let shopName = (shopEl?.textContent || "").trim();
             if (shopName) {
               shopName = shopName
-                .replace(/^(?:回头客[\d.]+[万千百+]*|\d+年老店|天猫|淘宝|企|金牌卖家|老店)\s*/g, "")
+                .replace(/^(?:(?:回头客[\d.]+[万千百+]*|\d+年老店|天猫|淘宝|企|金牌卖家|老店)\s*)+/g, "")
                 .trim();
             } else {
               shopName =
@@ -910,6 +1095,10 @@ export async function searchFunnelViaCdp(
 
       for (const c of rawCards) {
         const priceCents = yuanToCents(c.priceText);
+        if (priceCents <= 0) {
+          bump("invalid_price");
+          continue;
+        }
         if (params.minPriceCents && priceCents < params.minPriceCents) {
           bump("below_min_price");
           continue;
@@ -918,7 +1107,10 @@ export async function searchFunnelViaCdp(
           bump("above_max_price");
           continue;
         }
-        const banned = params.bannedKeywords?.find((kw) => kw && c.title.includes(kw));
+        const lowerTitle = c.title.toLowerCase();
+        const banned = params.bannedKeywords?.find(
+          (kw) => kw && lowerTitle.includes(kw.toLowerCase()),
+        );
         if (banned) {
           bump(`banned_keyword:${banned}`);
           continue;
@@ -965,7 +1157,7 @@ export async function searchFunnelViaCdp(
         shortlist,
       };
     } finally {
-      await page.close().catch(() => {});
+      if (!keepOpenForHuman) await safeCloseWorkingPage(client, page);
     }
   });
 
@@ -989,13 +1181,6 @@ export interface InspectItemParams {
   fastMode?: boolean;
 }
 
-function inferPlatformFromUrl(url: string): Platform {
-  if (/tmall\.(?:com|hk)/i.test(url)) return "tmall";
-  if (/taobao\.com/i.test(url)) return "taobao";
-  if (/jd\.com|jd\.hk|yiyaojd\.com/i.test(url)) return "jd";
-  return "other";
-}
-
 export async function inspectItemViaCdp(
   client: ShoppingCdpClient,
   params: InspectItemParams,
@@ -1004,7 +1189,14 @@ export async function inspectItemViaCdp(
   assertPlatformUrl(params.url, { allowShorteners: true });
 
   const startedAt = Date.now();
-  const cacheKey = `${params.url}|shot=${params.captureScreenshot !== false}`;
+  const resolvedEvidenceRoot = path.resolve(params.evidenceRootDir);
+  const cacheKey = JSON.stringify({
+    cdp: clientCacheScope(client),
+    url: params.url,
+    shot: params.captureScreenshot !== false,
+    itemId: params.itemId ?? "",
+    dir: resolvedEvidenceRoot,
+  });
   if (!params.forceRefresh) {
     const hit = inspectCache.get(cacheKey);
     if (hit) {
@@ -1016,13 +1208,15 @@ export async function inspectItemViaCdp(
     }
   }
 
-  client.budget.consumeDetailPage();
+  client.budget.assertCanDetailPage();
   const fastMode = params.fastMode ?? true;
 
-  const initialPlatform = inferPlatformFromUrl(params.url);
+  const initialPlatform = guessPlatformFromUrl(params.url);
 
   const result = await client.withBrowserContext(async (context) => {
+    client.budget.consumeDetailPage();
     const page = await client.openWorkingPage(context, true);
+    let keepOpenForHuman = false;
     try {
       const readySelector =
         initialPlatform === "jd"
@@ -1040,25 +1234,30 @@ export async function inspectItemViaCdp(
       const finalUrl = await assertSafePostRedirectPage(page, {
         allowShorteners: false,
       });
-      const finalPlatform = inferPlatformFromUrl(finalUrl);
+      const finalPlatform = guessPlatformFromUrl(finalUrl);
       const platform: Platform =
         finalPlatform !== "other" ? finalPlatform : initialPlatform;
       if (risk.blocked) {
+        client.budget.refundDetailPage();
+        keepOpenForHuman = true;
+        await safeReleasePageForHuman(client, page);
         return {
           status: "NEED_HUMAN" as const,
           platform,
-          url: params.url,
+          url: finalUrl,
           humanActionRequired: risk.reason,
         };
       }
 
-      // Scroll deep enough to hydrate Tmall/JD lazy-loaded 参数信息 & 尺码信息 blocks cleanly
+      // Scroll deep enough to hydrate Tmall/JD lazy-loaded parameter & size blocks cleanly
       if (fastMode) {
         await page.evaluate(() => window.scrollTo(0, 1400)).catch(() => {});
         await page.waitForTimeout(220);
         await page.evaluate(() => window.scrollTo(0, 2600)).catch(() => {});
+        const paramWaitSelector =
+          platform === "jd" ? ".p-parameter-list, text=规格与包装" : "text=参数信息";
         await page
-          .waitForSelector("text=参数信息", { state: "attached", timeout: 1200 })
+          .waitForSelector(paramWaitSelector, { state: "attached", timeout: 1200 })
           .catch(() => {});
         await page.waitForTimeout(220);
       } else {
@@ -1075,10 +1274,13 @@ export async function inspectItemViaCdp(
         postScrollText.slice(0, 1500),
       );
       if (postRisk.blocked) {
+        client.budget.refundDetailPage();
+        keepOpenForHuman = true;
+        await safeReleasePageForHuman(client, page);
         return {
           status: "NEED_HUMAN" as const,
           platform,
-          url: params.url,
+          url: postScrollUrl,
           humanActionRequired: postRisk.reason,
         };
       }
@@ -1089,7 +1291,7 @@ export async function inspectItemViaCdp(
           document.querySelector("h1")?.textContent?.trim() ||
           document.title.replace(/[-_].*$/, "").trim();
 
-        // 1. Targeted primary price extraction (avoids ¥46 coupon/recommendation noise!)
+        // 1. Targeted primary price extraction (avoids ¥46 coupon/recommendation noise and preserves JD PLUS price)
         const extractMoney = (s: string): number | undefined => {
           const m = s.match(/[¥￥]\s*(\d+(?:\s*\.\s*\d{1,2})?)/);
           if (!m?.[1]) return undefined;
@@ -1101,10 +1303,19 @@ export async function inspectItemViaCdp(
           '[class*="highlightPrice"], .summary-price .p-price, .p-price .price',
         );
         const subPriceEl = document.querySelector(
-          '[class*="subPrice"], .summary-price .pricing, .p-price-plus',
+          '[class*="subPrice"], .summary-price .pricing, .origin-price',
         );
+        const plusPriceEl = document.querySelector(".p-price-plus");
         let promoPriceNum = highlightEl ? extractMoney(highlightEl.textContent || "") : undefined;
         let listedPriceNum = subPriceEl ? extractMoney(subPriceEl.textContent || "") : undefined;
+        const plusPriceNum = plusPriceEl ? extractMoney(plusPriceEl.textContent || "") : undefined;
+
+        if (plusPriceNum && promoPriceNum && plusPriceNum < promoPriceNum) {
+          if (!listedPriceNum || listedPriceNum < promoPriceNum) {
+            listedPriceNum = promoPriceNum;
+          }
+          promoPriceNum = plusPriceNum;
+        }
 
         if (!promoPriceNum) {
           const fallbackPrices: number[] = [];
@@ -1165,10 +1376,47 @@ export async function inspectItemViaCdp(
           .filter((v, idx, arr) => arr.indexOf(v) === idx)
           .slice(0, 30);
 
-        // 4. Parameter table: handles BOTH "key: value" single-line AND 2026 Tmall 2-line pairs ("品牌\nBelle/百丽")
+        // 4. All-category parameter extraction:
+        //    (a) Structured JD parameter list & spec tables (.p-parameter-list li, .Ptable-item dl)
+        //    (b) Tmall parameter rows ([class*="infoItem"], "参数信息" section key:value)
+        //    (c) Universal single-line & 2-line highlight pairs
         const rawParams: Record<string, string> = {};
+        const addParam = (k: string, v: string) => {
+          const key = k.replace(/[:：\s]+$/g, "").trim();
+          const val = v.replace(/\s+/g, " ").trim();
+          if (
+            key.length >= 1 &&
+            key.length <= 24 &&
+            val.length >= 1 &&
+            val.length <= 120 &&
+            Object.keys(rawParams).length < 48
+          ) {
+            rawParams[key] = val;
+          }
+        };
+
+        // (a) JD structured parameters
+        for (const li of Array.from(document.querySelectorAll(".p-parameter-list li"))) {
+          const txt = (li.textContent || "").trim();
+          const m = txt.match(/^([^:：]{1,24})[:：]\s*(.{1,120})$/);
+          if (m && m[1] && m[2]) addParam(m[1], m[2]);
+        }
+        for (const dl of Array.from(document.querySelectorAll(".Ptable-item dl"))) {
+          const dt = (dl.querySelector("dt")?.textContent || "").trim();
+          const dd = (dl.querySelector("dd:not(.Ptable-tips)")?.textContent || "").trim();
+          if (dt && dd) addParam(dt, dd);
+        }
+
+        // (b) Tmall structured infoItem cells
+        for (const row of Array.from(document.querySelectorAll('[class*="infoItem"]'))) {
+          const txt = (row.textContent || "").trim();
+          const m = txt.match(/^([^:：\r\n]{1,24})[:：\r\n]+\s*(.{1,120})$/);
+          if (m && m[1] && m[2]) addParam(m[1], m[2]);
+        }
+
         const paramKeys = new Set([
           "品牌",
+          "型号",
           "货号",
           "款号",
           "材质成分",
@@ -1186,22 +1434,42 @@ export async function inspectItemViaCdp(
           "功能",
           "适用季节",
           "适用性别",
-          "颜色分类",
           "吊牌价",
+          "额定功率",
+          "功率",
+          "噪音",
+          "噪声",
+          "净含量",
+          "保质期",
+          "能效等级",
+          "质保期",
+          "产地",
+          "容量",
+          "重量",
+          "规格",
         ]);
         const lines = bodyText
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter(Boolean);
 
+        const paramSectionIdx = lines.findIndex((l) => /^(参数信息|规格与包装|商品参数)$/.test(l));
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i]!;
           const kv = line.match(
-            /^(品牌|货号|款号|材质成分|面料|成分|鞋面材质|鞋底材质|鞋垫材质|鞋帮高度|版型|衣长|裤长|厚薄|克重|功能|适用季节|适用性别|吊牌价)[:：]\s*(.{1,120})$/,
+            /^(品牌|型号|货号|款号|材质成分|面料|成分|鞋面材质|鞋底材质|鞋垫材质|鞋帮高度|版型|衣长|裤长|厚薄|克重|功能|适用季节|适用性别|吊牌价|额定功率|功率|噪音|噪声|净含量|保质期|能效等级|质保期|质保|产地|容量|重量|商品毛重|规格|适用面积)[:：]\s*(.{1,120})$/,
           );
           if (kv && kv[1] && kv[2]) {
-            rawParams[kv[1]] = kv[2].trim();
+            addParam(kv[1], kv[2]);
             continue;
+          }
+          // Generic key:value lines inside the 参数信息 section
+          if (paramSectionIdx >= 0 && i > paramSectionIdx && i < paramSectionIdx + 60) {
+            const genKv = line.match(/^([\u4e00-\u9fa5A-Za-z0-9/()（）]{2,18})[:：]\s*(.{1,120})$/);
+            if (genKv && genKv[1] && genKv[2]) {
+              addParam(genKv[1], genKv[2]);
+              continue;
+            }
           }
           if (paramKeys.has(line)) {
             const prev = lines[i - 1];
@@ -1217,20 +1485,20 @@ export async function inspectItemViaCdp(
               Boolean(nextNext) &&
               paramKeys.has(nextNext!);
             if (isInvertedHighlight && prev) {
-              rawParams[line] = prev;
+              addParam(line, prev);
             } else if (
               next &&
               !paramKeys.has(next) &&
               next.length <= 100 &&
               !/^(查看|参数|尺码|图文详情|切换大图模式)/.test(next)
             ) {
-              rawParams[line] = next;
+              addParam(line, next);
             }
           }
         }
 
-        // 5. Extract size-chart text section & buyer review snippets
-        const sizeIdx = bodyText.indexOf("尺码信息");
+        // 5. Extract size-chart text section & buyer review snippets (Tmall + JD headings)
+        const sizeIdx = bodyText.search(/尺码信息|尺码表|尺码参考|建议尺码/);
         const sizeChartText =
           sizeIdx >= 0 ? bodyText.slice(sizeIdx, sizeIdx + 600).trim() : undefined;
 
@@ -1301,11 +1569,11 @@ export async function inspectItemViaCdp(
 
       const savedEvidenceFiles: string[] = [];
       if (params.captureScreenshot !== false) {
-        const safeId = (params.itemId || `item_${Date.now()}`).replace(
-          /[^a-zA-Z0-9_-]/g,
-          "_",
-        );
-        const dir = path.join(params.evidenceRootDir, safeId);
+        const safeId = sanitizeEvidenceDirName(params.itemId);
+        const dir = path.resolve(resolvedEvidenceRoot, safeId);
+        if (dir !== resolvedEvidenceRoot && !dir.startsWith(resolvedEvidenceRoot + path.sep)) {
+          throw new Error(`Security red line: evidence path escapes root directory (${dir})`);
+        }
         fs.mkdirSync(dir, { recursive: true });
         await page.evaluate(() => window.scrollTo(0, 0));
         await page.waitForTimeout(300);
@@ -1331,13 +1599,16 @@ export async function inspectItemViaCdp(
       return {
         status: "OK" as const,
         platform,
-        url: params.url,
+        url: postScrollUrl,
         title: extracted.title,
         shopName: resolvedShopName,
         trustTier,
         shopBadges: extracted.promoTags,
         brand: extracted.rawParams["品牌"],
-        modelNo: extracted.rawParams["货号"] || extracted.rawParams["款号"],
+        modelNo:
+          extracted.rawParams["货号"] ||
+          extracted.rawParams["款号"] ||
+          extracted.rawParams["型号"],
         listedPriceCents,
         promoPriceCents,
         promoTags: extracted.promoTags,
@@ -1351,7 +1622,7 @@ export async function inspectItemViaCdp(
         rawTextHighlights: extracted.highlights,
       };
     } finally {
-      await page.close().catch(() => {});
+      if (!keepOpenForHuman) await safeCloseWorkingPage(client, page);
     }
   });
 
@@ -1380,11 +1651,11 @@ export function parseJdSizeRoleText(
   shoeTabText = "",
 ): ImportedBodyProfile | null {
   const combined = `${bodyText}\n${shoeTabText}`;
-  const pickNum = (re: RegExp): number | undefined => {
+  const pickNum = (re: RegExp, maxVal: number): number | undefined => {
     const m = combined.match(re);
     if (!m?.[1]) return undefined;
     const n = Number(m[1]);
-    return Number.isFinite(n) && n > 0 ? n : undefined;
+    return Number.isFinite(n) && n > 0 && n <= maxVal ? n : undefined;
   };
   const nameMatch = bodyText.match(/姓名[:：]\s*([^\r\n]{1,24})/);
   const name = nameMatch?.[1]?.trim();
@@ -1393,20 +1664,21 @@ export function parseJdSizeRoleText(
   const genderMatch = bodyText.match(/性别[:：]\s*(男|女)/);
   const shoeMatch = combined.match(/(?:鞋码|平时鞋码|运动鞋码|皮鞋码)[:：]?\s*(\d{2}(?:\.5)?)\s*码?/);
 
-  return ImportedBodyProfileSchema.parse({
+  const parsed = ImportedBodyProfileSchema.safeParse({
     source: "jd",
     name,
     gender: genderMatch?.[1],
-    heightCm: pickNum(/身高[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
-    weightKg: pickNum(/体重[:：]\s*(\d{2,3}(?:\.\d+)?)\s*kg/i),
-    shoulderCm: pickNum(/肩宽[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
-    chestCm: pickNum(/胸围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
-    waistCm: pickNum(/腰围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
-    hipCm: pickNum(/臀围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
-    pantsLengthCm: pickNum(/裤长[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i),
-    footLengthCm: pickNum(/脚长[:：]\s*(\d{2}(?:\.\d+)?)\s*cm/i),
+    heightCm: pickNum(/身高[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i, 260),
+    weightKg: pickNum(/体重[:：]\s*(\d{2,3}(?:\.\d+)?)\s*kg/i, 300),
+    shoulderCm: pickNum(/肩宽[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i, 100),
+    chestCm: pickNum(/胸围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i, 200),
+    waistCm: pickNum(/腰围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i, 200),
+    hipCm: pickNum(/臀围[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i, 200),
+    pantsLengthCm: pickNum(/裤长[:：]\s*(\d{2,3}(?:\.\d+)?)\s*cm/i, 160),
+    footLengthCm: pickNum(/脚长[:：]\s*(\d{2}(?:\.\d+)?)\s*cm/i, 45),
     shoeSize: shoeMatch?.[1],
   });
+  return parsed.success ? parsed.data : null;
 }
 
 /**
@@ -1421,6 +1693,7 @@ export async function syncJdSizeCenterViaCdp(
 
   return client.withBrowserContext(async (context) => {
     const page = await client.openWorkingPage(context, true);
+    let keepOpenForHuman = false;
     try {
       const risk = await client.safeNavigateAndCheck(
         page,
@@ -1428,6 +1701,8 @@ export async function syncJdSizeCenterViaCdp(
         { readySelector: "text=身材尺码", readyTimeoutMs: 4200, settleMs: 350, fastMode: true },
       );
       if (risk.blocked) {
+        keepOpenForHuman = true;
+        await safeReleasePageForHuman(client, page);
         return {
           status: "NEED_HUMAN",
           humanActionRequired: risk.reason,
@@ -1437,13 +1712,19 @@ export async function syncJdSizeCenterViaCdp(
         };
       }
 
-      // Discover all saved role tabs listed before "新建角色"
+      // Discover all saved role tabs listed before innermost "新建角色" and mark the container for scoped clicks
       const roleNames = await page
         .evaluate(() => {
-          const all = Array.from(document.querySelectorAll("li, div, span, a"));
-          const newRoleEl = all.find((el) => (el.textContent || "").trim() === "新建角色");
-          const parent = newRoleEl?.parentElement;
+          const all = Array.from(document.querySelectorAll("li, div, span, a, button"));
+          const matches = all.filter((el) => (el.textContent || "").trim() === "新建角色");
+          const newRoleEl =
+            matches.find((el) => el.children.length === 0) ?? matches[matches.length - 1];
+          let parent = newRoleEl?.parentElement ?? null;
+          while (parent && parent.children.length <= 1 && parent.parentElement) {
+            parent = parent.parentElement;
+          }
           if (!parent) return [] as string[];
+          parent.setAttribute("data-buylens-role-tabs", "1");
           const names: string[] = [];
           for (const child of Array.from(parent.children)) {
             const txt = (child.textContent || "").trim();
@@ -1459,19 +1740,23 @@ export async function syncJdSizeCenterViaCdp(
       const readCurrentRole = async (): Promise<ImportedBodyProfile | null> => {
         const bodyText = await capturePageText(page);
         let shoeText = "";
+        let switchedToShoe = false;
         try {
           const shoeTab = page.locator("text=鞋靴尺码").locator("visible=true").first();
           if (await shoeTab.isVisible({ timeout: 800 }).catch(() => false)) {
             await shoeTab.click({ timeout: 1500 });
+            switchedToShoe = true;
             await page.waitForTimeout(350);
             shoeText = await capturePageText(page);
-            // Switch back to 身材尺码 for next role
+          }
+        } catch {
+          // non-fatal
+        } finally {
+          if (switchedToShoe) {
             const bodyTab = page.locator("text=身材尺码").locator("visible=true").first();
             await bodyTab.click({ timeout: 1200 }).catch(() => {});
             await page.waitForTimeout(250);
           }
-        } catch {
-          // non-fatal
         }
         return parseJdSizeRoleText(bodyText, shoeText);
       };
@@ -1480,15 +1765,31 @@ export async function syncJdSizeCenterViaCdp(
         const p = await readCurrentRole();
         if (p) profiles.push(p);
       } else {
+        const tabContainer = page.locator('[data-buylens-role-tabs="1"]');
+        let lastSeenName = "";
         for (const roleName of roleNames.slice(0, 8)) {
-          const roleBtn = page.getByText(roleName, { exact: true }).first();
+          const scopedBtn = tabContainer.getByText(roleName, { exact: true }).first();
+          const roleBtn = (await scopedBtn.isVisible({ timeout: 600 }).catch(() => false))
+            ? scopedBtn
+            : page.getByText(roleName, { exact: true }).first();
           if (await roleBtn.isVisible({ timeout: 800 }).catch(() => false)) {
             await roleBtn.click({ timeout: 1500 }).catch(() => {});
-            await page.waitForTimeout(400);
+            // Wait up to ~1200ms for displayed role name to update instead of blind sleep
+            for (let attempt = 0; attempt < 8; attempt++) {
+              await page.waitForTimeout(150);
+              const snap = await capturePageText(page);
+              const nm = snap.match(/姓名[:：]\s*([^\r\n]{1,24})/)?.[1]?.trim() || "";
+              if (nm && (nm === roleName || (lastSeenName && nm !== lastSeenName))) {
+                break;
+              }
+            }
           }
           const p = await readCurrentRole();
-          if (p && !profiles.some((x) => x.name === p.name)) {
-            profiles.push(p);
+          if (p) {
+            lastSeenName = p.name;
+            if (!profiles.some((x) => x.name === p.name)) {
+              profiles.push(p);
+            }
           }
         }
       }
@@ -1501,7 +1802,7 @@ export async function syncJdSizeCenterViaCdp(
         notes,
       };
     } finally {
-      await page.close().catch(() => {});
+      if (!keepOpenForHuman) await safeCloseWorkingPage(client, page);
     }
   });
 }

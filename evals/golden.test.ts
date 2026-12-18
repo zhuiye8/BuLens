@@ -8,11 +8,15 @@ import {
   auditCandidate,
   classifyStoreTrust,
   createDefaultCleanFitProfile,
+  evaluateSubOrder,
   formatYuan,
   loadProfile,
+  mulDivHalfUp,
+  parseExpiryTimestamp,
   ProfileStore,
   saveProfileAtomic,
   ShoppingLedger,
+  ShoppingProfileSchema,
   solveCheckoutPlan,
   sortObjectKeys,
   WalletSnapshotSchema,
@@ -145,6 +149,22 @@ describe("Golden Anchor Suite — 1. Exact Integer-Cent Money Arithmetic", () =>
     const parts = allocateProportionally(100, [1, 1, 1]);
     expect(parts.reduce((a, b) => a + b, 0)).toBe(100);
     expect(parts).toEqual([34, 33, 33]);
+  });
+
+  it("04b. mulDivHalfUp validates finite/positive denominator and allocateProportionally avoids -0 and overflow", () => {
+    expect(mulDivHalfUp(100, 1, 2)).toBe(50);
+    expect(mulDivHalfUp(1, 1, 2)).toBe(1); // half-up
+    expect(mulDivHalfUp(100, 0, 2)).toBe(0);
+    expect(() => mulDivHalfUp(100, 1, 0.5)).toThrow(/non-positive/i);
+    expect(() => mulDivHalfUp(100, Number.NaN, 2)).toThrow(/finite/i);
+
+    const neg = allocateProportionally(-10, [10, 0]);
+    expect(neg).toEqual([-10, 0]);
+    expect(Object.is(neg[1], -0)).toBe(false);
+
+    // Huge weights that would exceed MAX_SAFE_INTEGER if summed in IEEE-754 number
+    const huge = allocateProportionally(100, [5e15, 5e15]);
+    expect(huge).toEqual([50, 50]);
   });
 });
 
@@ -840,6 +860,464 @@ describe("Golden Anchor Suite — 2. Real 2026-12-17 Taobao Shuangdan Checkout &
     expect(plan.totalPayCents).toBeGreaterThan(0);
     expect(elapsedMs).toBeLessThan(150);
   });
+
+  it("15j. Voucher discount is capped strictly by eligible items' remaining payable with exact promo reconciliation", () => {
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "taobao",
+      membership: "none",
+      memberDiscountRate: 1,
+      vouchers: [
+        {
+          id: "v_100_50",
+          name: "满100减50",
+          minSpendCents: 10000,
+          discountCents: 5000,
+          scope: "physical",
+          enabled: true,
+        },
+      ],
+    });
+    const ord = evaluateSubOrder(
+      [
+        {
+          ...makeBelleShoe(),
+          id: "eligible_low_rem",
+          listedPriceCents: 10000,
+          storeDiscountCents: 0,
+          memberDiscountEligible: false,
+          cashSubsidyCents: 9000, // remaining payable = 1000
+          voucherEligible: true,
+        },
+        {
+          ...makeBelleShoe(),
+          id: "ineligible_big",
+          listedPriceCents: 50000,
+          storeDiscountCents: 0,
+          memberDiscountEligible: false,
+          cashSubsidyCents: 0,
+          voucherEligible: false,
+        },
+      ],
+      wallet,
+      wallet.vouchers[0]!,
+      "before_cash_subsidy",
+      1,
+      wallet.vouchers,
+    );
+    expect(ord.appliedVoucher?.discountCents).toBe(1000);
+    expect(ord.allocations[0]!.proratedVoucherCents).toBe(1000);
+    expect(ord.allocations[0]!.netPayCents).toBe(0);
+    expect(ord.allocations[1]!.proratedVoucherCents).toBe(0);
+    expect(ord.allocations[1]!.netPayCents).toBe(50000);
+    const sumPromos = ord.appliedPromos.reduce((a, p) => a + p.discountCents, 0);
+    expect(sumPromos).toBe(ord.totalDiscountCents);
+  });
+
+  it("15k. Below-threshold mutex voucher preserves member discount; single mutex voucher unlocks optimal 2-order split", () => {
+    const walletBelow = WalletSnapshotSchema.parse({
+      platform: "jd",
+      membership: "jd_plus",
+      memberDiscountRate: 0.95,
+      vouchers: [
+        {
+          id: "v_mutex_1000",
+          name: "满1000减200",
+          minSpendCents: 100000,
+          discountCents: 20000,
+          scope: "physical",
+          stackableWithMember: false,
+          enabled: true,
+        },
+      ],
+    });
+    const ordBelow = evaluateSubOrder(
+      [
+        {
+          ...makeBelleShoe(),
+          platform: "jd",
+          listedPriceCents: 50000,
+          storeDiscountCents: 0,
+          cashSubsidyCents: 0,
+          memberDiscountEligible: true,
+        },
+      ],
+      walletBelow,
+      walletBelow.vouchers[0]!,
+      "before_cash_subsidy",
+      1,
+      walletBelow.vouchers,
+    );
+    expect(ordBelow.appliedVoucher).toBeUndefined();
+    expect(ordBelow.payTotalCents).toBe(47500); // 95折 preserved!
+
+    // Single mutex voucher (5折 cap ¥50) + big 95折 item -> split beats single order!
+    const walletSingleMutex = WalletSnapshotSchema.parse({
+      platform: "jd",
+      membership: "jd_plus",
+      memberDiscountRate: 0.95,
+      vouchers: [
+        {
+          id: "v_half_cap50",
+          name: "5折上限50",
+          minSpendCents: 100,
+          discountRate: 0.5,
+          maxDiscountCents: 5000,
+          scope: "physical",
+          stackableWithMember: false,
+          enabled: true,
+        },
+      ],
+    });
+    const plan = solveCheckoutPlan(
+      {
+        items: [
+          {
+            ...makeBelleShoe(),
+            id: "small_item",
+            platform: "jd",
+            listedPriceCents: 10000,
+            storeDiscountCents: 0,
+            cashSubsidyCents: 0,
+            memberDiscountEligible: true,
+          },
+          {
+            ...makeBelleShoe(),
+            id: "big_item",
+            platform: "jd",
+            listedPriceCents: 200000,
+            storeDiscountCents: 0,
+            cashSubsidyCents: 0,
+            memberDiscountEligible: true,
+          },
+        ],
+        wallet: walletSingleMutex,
+        allowSplitOrders: true,
+      },
+      NOW_2026_12_17,
+    );
+    expect(plan.strategy).toBe("split_orders");
+    expect(plan.subOrders).toHaveLength(2);
+    expect(plan.totalPayCents).toBe(195000); // ¥50 (5折) + ¥1900 (95折) = ¥1950 vs single ¥1995
+  });
+
+  it("15l. Expired vouchers never leak into gapHints; parseExpiryTimestamp supports slash dates and rejects Feb 31", () => {
+    expect(parseExpiryTimestamp("2026/12/18 23:59:59")).toBe(
+      Date.parse("2026-12-18T23:59:59+08:00"),
+    );
+    expect(parseExpiryTimestamp("2026/12/18")).toBe(Date.parse("2026-12-18T23:59:59+08:00"));
+    expect(parseExpiryTimestamp("2026-02-31")).toBeNull();
+    expect(parseExpiryTimestamp("2026-04-31 12:00:00")).toBeNull();
+
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "taobao",
+      membership: "none",
+      memberDiscountRate: 1,
+      vouchers: [
+        {
+          id: "v_expired",
+          name: "已过期满500减100",
+          minSpendCents: 50000,
+          discountCents: 10000,
+          scope: "physical",
+          expiresAt: "2026/12/01 23:59:59",
+          enabled: true,
+        },
+      ],
+    });
+    const plan = solveCheckoutPlan(
+      {
+        items: [
+          {
+            ...makeBelleShoe(),
+            listedPriceCents: 40000,
+            storeDiscountCents: 0,
+            cashSubsidyCents: 0,
+            memberDiscountEligible: false,
+          },
+        ],
+        wallet,
+      },
+      NOW_2026_12_17,
+    );
+    expect(plan.subOrders[0]!.gapHints).toHaveLength(0);
+  });
+
+  it("15m. Same-shop pooling includes unannotated items, non-repeatable cross-store applies once, returnSim respects eligibility, and coin overflow warns", () => {
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "tmall",
+      membership: "none",
+      memberDiscountRate: 1,
+      coinBalanceCents: 500,
+      vouchers: [
+        {
+          id: "v1",
+          name: "满200减20",
+          minSpendCents: 20000,
+          discountCents: 2000,
+          scope: "physical",
+          partialRefundReturnsVoucher: true,
+          quantity: 2,
+          enabled: true,
+        },
+      ],
+      crossStorePromos: [
+        {
+          id: "once_200_30",
+          name: "单次跨店满200减30",
+          platform: "tmall",
+          thresholdCents: 20000,
+          discountCents: 3000,
+          repeatable: false,
+          enabled: true,
+        },
+      ],
+    });
+    // Item 1 declares shop coupon 满299-30; Item 2 from same shop has storeCouponCents=0 -> still pooled!
+    const planPool = solveCheckoutPlan(
+      {
+        items: [
+          {
+            ...makeBelleShoe(),
+            id: "shop_a1",
+            shopName: "同店旗舰店",
+            listedPriceCents: 15000,
+            storeDiscountCents: 0,
+            storeCouponCents: 3000,
+            storeCouponMinSpendCents: 29900,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+            coinDiscountCents: 800, // exceeds coinBalanceCents=500 -> triggers warning
+          },
+          {
+            ...makeBelleShoe(),
+            id: "shop_a2",
+            shopName: "同店旗舰店",
+            listedPriceCents: 15000,
+            storeDiscountCents: 0,
+            storeCouponCents: 0,
+            storeCouponMinSpendCents: 0,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+            voucherEligible: false, // ineligible -> returning it must NOT break voucher threshold!
+          },
+        ],
+        wallet: { ...wallet, crossStorePromos: [] },
+        allowSplitOrders: false,
+      },
+      NOW_2026_12_17,
+    );
+    expect(planPool.totalPayCents).toBe(26200); // 30000 - 3000 (shared shop coupon) - 800 (coin)
+    expect(planPool.warnings.some((w) => w.includes("超出当前账号余额"))).toBe(true);
+
+    // Non-repeatable cross-store promo cannot apply twice across split sub-orders
+    const planNonRep = solveCheckoutPlan(
+      {
+        items: [
+          {
+            ...makeBelleShoe(),
+            id: "nr_1",
+            listedPriceCents: 25000,
+            storeDiscountCents: 0,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+            crossStoreEligible: true,
+          },
+          {
+            ...makeBelleShoe(),
+            id: "nr_2",
+            listedPriceCents: 25000,
+            storeDiscountCents: 0,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+            crossStoreEligible: true,
+          },
+        ],
+        wallet,
+        allowSplitOrders: true,
+      },
+      NOW_2026_12_17,
+    );
+    // Split uses 2x 200-20 (-4000) + AT MOST ONE 200-30 (-3000) = 50000 - 7000 = 43000 (NOT 40000!)
+    expect(planNonRep.totalPayCents).toBe(43000);
+    const crossCount = planNonRep.subOrders.filter((o) =>
+      o.appliedPromos.some((p) => p.layer === "cross_store"),
+    ).length;
+    expect(crossCount).toBe(1);
+
+    // Returning an ineligible item must NOT trip thresholdClawbackRisk
+    const ordReturn = evaluateSubOrder(
+      [
+        {
+          ...makeBelleShoe(),
+          id: "el_1",
+          listedPriceCents: 22000,
+          storeDiscountCents: 0,
+          memberDiscountEligible: false,
+          cashSubsidyCents: 0,
+          voucherEligible: true,
+        },
+        {
+          ...makeBelleShoe(),
+          id: "inel_2",
+          listedPriceCents: 10000,
+          storeDiscountCents: 0,
+          memberDiscountEligible: false,
+          cashSubsidyCents: 0,
+          voucherEligible: false,
+        },
+      ],
+      { ...wallet, crossStorePromos: [] },
+      wallet.vouchers[0]!,
+      "before_cash_subsidy",
+      1,
+      wallet.vouchers,
+    );
+    expect(ordReturn.allocations[0]!.returnSim.thresholdClawbackRisk).toBe(true);
+    expect(ordReturn.allocations[1]!.returnSim.thresholdClawbackRisk).toBe(false);
+
+    // fillerPriceCents respects qty and officialInstantOffCents without going negative
+    const fillerPlan = solveCheckoutPlan(
+      {
+        items: [
+          {
+            ...makeBelleShoe(),
+            listedPriceCents: 18000,
+            storeDiscountCents: 0,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+          },
+        ],
+        wallet: { ...wallet, crossStorePromos: [] },
+        fillerPool: [
+          {
+            ...makeBelleShoe(),
+            id: "pack_2",
+            title: "2件装凑单袜",
+            qty: 2,
+            listedPriceCents: 2000,
+            storeDiscountCents: 500,
+            officialInstantOffCents: 500,
+            memberDiscountEligible: false,
+            cashSubsidyCents: 0,
+            isFiller: true,
+          },
+        ],
+      },
+      NOW_2026_12_17,
+    );
+    expect(fillerPlan.fillerSuggestions).toHaveLength(1);
+    expect(fillerPlan.fillerSuggestions[0]!.fillerPriceCents).toBe(3000); // 2000*2 - 500 - 500
+  });
+
+  it("15n. Performance: 8-item x 6 multi-quantity vouchers (24 expanded) x maxSubOrders=4 solves optimally in <300ms", () => {
+    const multiQtyWallet = WalletSnapshotSchema.parse({
+      platform: "jd",
+      membership: "jd_plus",
+      memberDiscountRate: 0.95,
+      vouchers: Array.from({ length: 6 }, (_, i) => ({
+        id: `mq_v${i}`,
+        name: `档位券${i}`,
+        minSpendCents: 10000 + i * 5000,
+        discountCents: 1000 + i * 500,
+        scope: "physical",
+        quantity: 4,
+        enabled: true,
+      })),
+    });
+    const items: CheckoutItemInput[] = Array.from({ length: 8 }, (_, idx) => ({
+      ...makeBelleShoe(),
+      id: `mq_p_${idx}`,
+      platform: "jd",
+      shopName: `自营店${idx}`,
+      listedPriceCents: 15000 + idx * 5000,
+      storeDiscountCents: 0,
+      memberDiscountEligible: false,
+      cashSubsidyCents: 0,
+    }));
+    const t0 = performance.now();
+    const plan = solveCheckoutPlan(
+      { items, wallet: multiQtyWallet, allowSplitOrders: true, maxSubOrders: 4 },
+      NOW_2026_12_17,
+    );
+    const elapsedMs = performance.now() - t0;
+    expect(plan.totalPayCents).toBe(246000);
+    expect(elapsedMs).toBeLessThan(300);
+  });
+
+  it("15o. Non-repeatable cross-store + tiered voucher split stays optimal and order-invariant ([A,B] and [B,A] both find ¥670)", () => {
+    const wallet = WalletSnapshotSchema.parse({
+      platform: "tmall",
+      membership: "none",
+      memberDiscountRate: 1,
+      crossStorePromos: [
+        {
+          id: "once_300_50",
+          name: "单次跨店满300减50",
+          platform: "tmall",
+          thresholdCents: 30000,
+          discountCents: 5000,
+          repeatable: false,
+          enabled: true,
+        },
+      ],
+      vouchers: [
+        {
+          id: "v_500_100",
+          name: "满500减100",
+          minSpendCents: 50000,
+          discountCents: 10000,
+          scope: "physical",
+          stackableWithCrossStore: true,
+          thresholdUsesPostStore: false,
+          enabled: true,
+        },
+        {
+          id: "v_260_20",
+          name: "满260减20",
+          minSpendCents: 26000,
+          discountCents: 2000,
+          scope: "physical",
+          stackableWithCrossStore: true,
+          thresholdUsesPostStore: false,
+          enabled: true,
+        },
+      ],
+    });
+    const itemA: CheckoutItemInput = {
+      ...makeBelleShoe(),
+      id: "item_a_320",
+      listedPriceCents: 32000,
+      storeDiscountCents: 0,
+      memberDiscountEligible: false,
+      cashSubsidyCents: 0,
+      crossStoreEligible: true,
+    };
+    const itemB: CheckoutItemInput = {
+      ...makeBelleShoe(),
+      id: "item_b_520",
+      listedPriceCents: 52000,
+      storeDiscountCents: 0,
+      memberDiscountEligible: false,
+      cashSubsidyCents: 0,
+      crossStoreEligible: true,
+    };
+
+    const planAB = solveCheckoutPlan(
+      { items: [itemA, itemB], wallet, allowSplitOrders: true },
+      NOW_2026_12_17,
+    );
+    expect(planAB.strategy).toBe("split_orders");
+    expect(planAB.subOrders).toHaveLength(2);
+    expect(planAB.totalPayCents).toBe(67000); // A: 320-50-20=250, B: 520-100=420 -> 670 vs single 690
+
+    const planBA = solveCheckoutPlan(
+      { items: [itemB, itemA], wallet, allowSplitOrders: true },
+      NOW_2026_12_17,
+    );
+    expect(planBA.strategy).toBe("split_orders");
+    expect(planBA.subOrders).toHaveLength(2);
+    expect(planBA.totalPayCents).toBe(67000);
+  });
 });
 
 describe("Golden Anchor Suite — 3. Authenticity, Material, Fit & Fail-Closed Audit", () => {
@@ -1162,6 +1640,155 @@ describe("Golden Anchor Suite — 3. Authenticity, Material, Fit & Fail-Closed A
     expect(resUnknown.verdict).toBe("WARN");
     expect(resUnknown.flags.some((f) => f.code === "UNKNOWN_CATEGORY_RULE")).toBe(true);
   });
+
+  it("25c. Audit hardening: case-insensitive bannedKeywords, false boolean specs, empty flatMeasurements, CN rule aliases, composition edge cases & negated store names", () => {
+    // Negated store names must NOT be classified T1
+    expect(classifyStoreTrust("某非官方旗舰店", [], "taobao").tier).not.toBe("T1");
+    expect(classifyStoreTrust("京东非自营第三方店", [], "jd").tier).not.toBe("T1");
+    expect(classifyStoreTrust("某某工厂自营店", [], "jd").tier).not.toBe("T1");
+
+    // Case-insensitive category bannedKeywords ("大logo" matches "大LOGO")
+    const resCase = auditCandidate(
+      {
+        id: "tee_lower_logo",
+        compareGroup: "base_tee",
+        category: "base_tee",
+        platform: "tmall",
+        title: "纯白重磅大logo长袖T恤",
+        shopName: "优衣库官方旗舰店",
+        shopBadges: ["官方旗舰店"],
+        listedPriceCents: 12000,
+        netPriceCents: 12000,
+        composition: [{ material: "棉", percent: 100 }],
+        hasWashLabelEvidence: true,
+        hasSizeChartEvidence: true,
+        flatMeasurements: { length_cm: 69 },
+        specs: { gsm: 260 },
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      profile,
+    );
+    expect(resCase.verdict).toBe("BLOCK");
+    expect(resCase.flags.some((f) => f.code === "BANNED_KEYWORD")).toBe(true);
+
+    // False boolean spec key must NOT trigger BANNED_KEYWORD
+    const resFalseSpec = auditCandidate(
+      {
+        id: "tee_no_logo_bool",
+        compareGroup: "base_tee",
+        category: "base_tee",
+        platform: "tmall",
+        title: "纯白重磅极简长袖T恤",
+        shopName: "优衣库官方旗舰店",
+        shopBadges: ["官方旗舰店"],
+        listedPriceCents: 12000,
+        netPriceCents: 12000,
+        composition: [{ material: "棉", percent: 100 }],
+        hasWashLabelEvidence: true,
+        hasSizeChartEvidence: true,
+        flatMeasurements: { length_cm: 69 },
+        specs: { gsm: 260, 大LOGO: false },
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      profile,
+    );
+    expect(resFalseSpec.verdict).toBe("PASS");
+
+    // Empty flatMeasurements: {} must NOT bypass requireSizeChart Fail-Closed
+    const sizeProfile = ShoppingProfileSchema.parse({
+      id: "me",
+      displayName: "我自己",
+      categoryRules: { shirt: { requireSizeChart: true } },
+    });
+    const resEmptyMeas = auditCandidate(
+      {
+        id: "shirt_empty_meas",
+        compareGroup: "shirt",
+        category: "shirt",
+        platform: "tmall",
+        title: "长袖衬衫",
+        shopName: "优衣库官方旗舰店",
+        shopBadges: [],
+        listedPriceCents: 15000,
+        netPriceCents: 15000,
+        hasWashLabelEvidence: false,
+        hasSizeChartEvidence: false,
+        flatMeasurements: {},
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      sizeProfile,
+    );
+    expect(resEmptyMeas.verdict).toBe("WARN");
+    expect(resEmptyMeas.missingFields).toContain("size_chart");
+
+    // Chinese aliases in rule.requiredSpecs & rule.numericRanges match normalized candidate specs
+    const cnRuleProfile = ShoppingProfileSchema.parse({
+      id: "me",
+      displayName: "我自己",
+      categoryRules: {
+        tee_cn: {
+          requiredSpecs: ["材质"],
+          numericRanges: { 衣长: { min: 65, max: 70 } },
+        },
+      },
+    });
+    const resCnRule = auditCandidate(
+      {
+        id: "tee_cn_ok",
+        compareGroup: "tee_cn",
+        category: "tee_cn",
+        platform: "tmall",
+        title: "基础长袖T",
+        shopName: "优衣库官方旗舰店",
+        shopBadges: [],
+        listedPriceCents: 12000,
+        netPriceCents: 12000,
+        hasWashLabelEvidence: false,
+        hasSizeChartEvidence: true,
+        flatMeasurements: { 衣长: 68 },
+        specs: { 材质: "精梳棉" },
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      cnRuleProfile,
+    );
+    expect(resCnRule.verdict).toBe("PASS");
+    expect(resCnRule.missingFields).toHaveLength(0);
+
+    // Composition trap triggers when composition is provided even if requireComposition=false;
+    // "人造棉" (viscose) is NOT counted as real cotton; "纯棉" enforces >=95% even if rule minCottonPercent=80
+    const looseCompProfile = ShoppingProfileSchema.parse({
+      id: "me",
+      displayName: "我自己",
+      categoryRules: {
+        knit_loose: { requireComposition: false, minCottonPercent: 80 },
+      },
+    });
+    const resRayon = auditCandidate(
+      {
+        id: "rayon_fake_cotton",
+        compareGroup: "knit_loose",
+        category: "knit_loose",
+        platform: "tmall",
+        title: "纯棉宽松卫衣",
+        shopName: "优衣库官方旗舰店",
+        shopBadges: [],
+        listedPriceCents: 15000,
+        netPriceCents: 15000,
+        composition: [{ material: "人造棉", percent: 100 }],
+        hasWashLabelEvidence: true,
+        hasSizeChartEvidence: true,
+        evidenceImages: [],
+        buyerReviewRisks: [],
+      },
+      looseCompProfile,
+    );
+    expect(resRayon.verdict).toBe("BLOCK");
+    expect(resRayon.flags.some((f) => f.code === "INSUFFICIENT_COTTON")).toBe(true);
+  });
 });
 
 describe("Golden Anchor Suite — 4. Deterministic Profile & SQLite Compare Ledger", () => {
@@ -1268,6 +1895,13 @@ describe("Golden Anchor Suite — 4. Deterministic Profile & SQLite Compare Ledg
 
       expect(() => store.deleteProfile("me")).toThrow(/primary/i);
       expect(store.deleteProfile("妈妈")).toBe(true);
+      expect(store.getActiveProfileId()).toBe("me");
+      // Verify _active.json was persisted back to "me" and recreating "妈妈" does NOT hijack active selection
+      const activeMeta = JSON.parse(
+        fs.readFileSync(path.join(tmpDir, "profiles", "_active.json"), "utf-8"),
+      ) as { activeId: string };
+      expect(activeMeta.activeId).toBe("me");
+      store.createProfile({ id: "妈妈", displayName: "妈妈(重建)" });
       expect(store.getActiveProfileId()).toBe("me");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

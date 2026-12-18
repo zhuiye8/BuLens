@@ -1,11 +1,10 @@
-import {
-  CategoryConstraintSchema,
-  type CategoryConstraint,
-  type CategoryConstraintPatch,
-  type Mission,
-  type NumericRange,
-  type ShoppingProfile,
-  type TrustTier,
+import type {
+  CategoryConstraint,
+  CategoryConstraintPatch,
+  Mission,
+  NumericRange,
+  ShoppingProfile,
+  TrustTier,
 } from "./types.js";
 
 export type RuleSource = "L1" | "L2" | "merged" | "none";
@@ -56,22 +55,25 @@ function combineL2Patches(
   if (!base && !slot) return undefined;
   if (!base) return slot;
   if (!slot) return base;
-  return {
-    ...base,
-    ...slot,
-    bannedKeywords:
-      base.bannedKeywords || slot.bannedKeywords
-        ? [...new Set([...(base.bannedKeywords ?? []), ...(slot.bannedKeywords ?? [])])]
-        : undefined,
-    requiredSpecs:
-      base.requiredSpecs || slot.requiredSpecs
-        ? [...new Set([...(base.requiredSpecs ?? []), ...(slot.requiredSpecs ?? [])])]
-        : undefined,
-    numericRanges:
-      base.numericRanges || slot.numericRanges
-        ? { ...(base.numericRanges ?? {}), ...(slot.numericRanges ?? {}) }
-        : undefined,
-  };
+  const merged: CategoryConstraintPatch = { ...base };
+  for (const [k, v] of Object.entries(slot)) {
+    if (v !== undefined) {
+      (merged as Record<string, unknown>)[k] = v;
+    }
+  }
+  merged.bannedKeywords =
+    base.bannedKeywords || slot.bannedKeywords
+      ? [...new Set([...(base.bannedKeywords ?? []), ...(slot.bannedKeywords ?? [])])]
+      : undefined;
+  merged.requiredSpecs =
+    base.requiredSpecs || slot.requiredSpecs
+      ? [...new Set([...(base.requiredSpecs ?? []), ...(slot.requiredSpecs ?? [])])]
+      : undefined;
+  merged.numericRanges =
+    base.numericRanges || slot.numericRanges
+      ? { ...(base.numericRanges ?? {}), ...(slot.numericRanges ?? {}) }
+      : undefined;
+  return merged;
 }
 
 /**
@@ -209,7 +211,8 @@ export function resolveEffectiveRule(
   if (l2?.minTrustTier !== undefined) fieldSources.minTrustTier = "L2";
   else if (l1?.minTrustTier !== undefined) fieldSources.minTrustTier = "L1";
 
-  const mergedRule = CategoryConstraintSchema.parse({
+  // Construct merged runtime constraint directly so valid L1 + valid L2 unions never crash on array .max() caps
+  const mergedRule: CategoryConstraint = {
     label: l2?.label ?? l1?.label,
     budgetCentsRange: l2?.budgetCentsRange ?? l1?.budgetCentsRange,
     requiredSpecs,
@@ -221,7 +224,7 @@ export function resolveEffectiveRule(
     maxCheapSyntheticPercent,
     minTrustTier,
     notes: l2?.notes ?? l1?.notes,
-  });
+  };
 
   return {
     rule: mergedRule,

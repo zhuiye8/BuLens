@@ -28,16 +28,33 @@ export class TtlCache<T> {
   }
 
   set(key: string, value: T, ttlMs = this.defaultTtlMs): void {
-    if (this.store.size >= this.maxEntries && !this.store.has(key)) {
-      const oldestKey = this.store.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.store.delete(oldestKey);
+    if (this.maxEntries <= 0) return;
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+      this.store.delete(key);
+      return;
+    }
+    const now = Date.now();
+    if (this.store.has(key)) {
+      // Refresh insertion order on overwrite
+      this.store.delete(key);
+    } else if (this.store.size >= this.maxEntries) {
+      // Purge already-expired entries before evicting a live entry
+      for (const [k, entry] of this.store) {
+        if (entry.expiresAt <= now) {
+          this.store.delete(k);
+        }
+      }
+      if (this.store.size >= this.maxEntries) {
+        const oldestKey = this.store.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.store.delete(oldestKey);
+        }
       }
     }
     this.store.set(key, {
       value,
-      expiresAt: Date.now() + ttlMs,
-      cachedAt: new Date().toISOString(),
+      expiresAt: now + ttlMs,
+      cachedAt: new Date(now).toISOString(),
     });
   }
 

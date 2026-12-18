@@ -136,18 +136,36 @@ export const CandidateAuditInputSchema = z.object({
 });
 export type CandidateAuditInput = z.infer<typeof CandidateAuditInputSchema>;
 
-export const NumericRangeSchema = z.object({
-  min: z.number().optional(),
-  max: z.number().optional(),
-  hardMin: z.number().optional(),
-  hardMax: z.number().optional(),
-  unit: z.string().max(20).optional(),
-});
+export const NumericRangeSchema = z
+  .object({
+    min: z.number().optional(),
+    max: z.number().optional(),
+    hardMin: z.number().optional(),
+    hardMax: z.number().optional(),
+    unit: z.string().max(20).optional(),
+  })
+  .refine((v) => v.min === undefined || v.max === undefined || v.min <= v.max, {
+    message: "NumericRange min must be <= max",
+  })
+  .refine(
+    (v) => v.hardMin === undefined || v.hardMax === undefined || v.hardMin <= v.hardMax,
+    {
+      message: "NumericRange hardMin must be <= hardMax",
+    },
+  );
 export type NumericRange = z.infer<typeof NumericRangeSchema>;
+
+const BudgetCentsRangeSchema = z
+  .array(z.number().int().nonnegative())
+  .min(2)
+  .max(2)
+  .refine((arr) => arr[0]! <= arr[1]!, {
+    message: "budgetCentsRange min must be <= max",
+  });
 
 export const CategoryConstraintSchema = z.object({
   label: z.string().max(120).optional(),
-  budgetCentsRange: z.array(z.number().int().nonnegative()).min(2).max(2).optional(),
+  budgetCentsRange: BudgetCentsRangeSchema.optional(),
   requiredSpecs: z.array(z.string().min(1).max(60)).max(30).default([]),
   bannedKeywords: z.array(z.string().min(1).max(60)).max(50).default([]),
   requireComposition: z.boolean().default(false),
@@ -163,7 +181,7 @@ export type CategoryConstraint = z.infer<typeof CategoryConstraintSchema>;
 /** All-optional category rule patch (NO .default() so merging L2 over L1 never wipes L1 flags). */
 export const CategoryConstraintPatchSchema = z.object({
   label: z.string().max(120).optional(),
-  budgetCentsRange: z.array(z.number().int().nonnegative()).min(2).max(2).optional(),
+  budgetCentsRange: BudgetCentsRangeSchema.optional(),
   requiredSpecs: z.array(z.string().min(1).max(60)).max(30).optional(),
   bannedKeywords: z.array(z.string().min(1).max(60)).max(50).optional(),
   requireComposition: z.boolean().optional(),
@@ -388,8 +406,23 @@ export const ResearchSourceTypeSchema = z.enum([
 ]);
 export type ResearchSourceType = z.infer<typeof ResearchSourceTypeSchema>;
 
+export function isHttpOrHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+const HttpUrlSchema = z
+  .string()
+  .url()
+  .max(500)
+  .refine(isHttpOrHttpsUrl, { message: "URL must use http or https protocol" });
+
 export const ResearchSourceSchema = z.object({
-  url: z.string().url().max(500),
+  url: HttpUrlSchema,
   /** Optional caller-supplied domain is strictly ignored by assessLead(); domain is always derived from url. */
   domain: z.string().max(120).optional(),
   publishedAt: z
@@ -407,7 +440,7 @@ export type ResearchNegativeVerdict = z.infer<typeof ResearchNegativeVerdictSche
 
 export const ResearchNegativeCheckSchema = z.object({
   query: z.string().min(1).max(160),
-  sourceUrls: z.array(z.string().url().max(500)).max(6).default([]),
+  sourceUrls: z.array(HttpUrlSchema).max(6).default([]),
   noFindingsConfirmed: z.boolean().optional(),
   verdict: ResearchNegativeVerdictSchema,
   notes: z.string().max(400).optional(),
@@ -449,10 +482,17 @@ export const MissionAnchorSchema = z.object({
 });
 export type MissionAnchor = z.infer<typeof MissionAnchorSchema>;
 
-export const MissionBudgetSchema = z.object({
-  minCents: z.number().int().nonnegative().optional(),
-  maxCents: z.number().int().nonnegative().optional(),
-});
+export const MissionBudgetSchema = z
+  .object({
+    minCents: z.number().int().nonnegative().optional(),
+    maxCents: z.number().int().nonnegative().optional(),
+  })
+  .refine(
+    (v) => v.minCents === undefined || v.maxCents === undefined || v.minCents <= v.maxCents,
+    {
+      message: "MissionBudget minCents must be <= maxCents",
+    },
+  );
 export type MissionBudget = z.infer<typeof MissionBudgetSchema>;
 
 export const MissionOutcomeSchema = z.object({

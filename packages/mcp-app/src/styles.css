@@ -8,6 +8,8 @@
   --border: var(--color-border-primary, #e7e5e0);
   --accent: var(--color-text-info, #1d4ed8);
   --accent-bg: var(--color-background-info, #eff6ff);
+  --btn-primary-bg: #2563eb;
+  --btn-primary-fg: #ffffff;
   --ok: var(--color-text-success, #15803d);
   --ok-bg: var(--color-background-success, #f0fdf4);
   --warn: var(--color-text-warning, #b45309);
@@ -15,6 +17,48 @@
   --bad: var(--color-text-danger, #b91c1c);
   --bad-bg: var(--color-background-danger, #fef2f2);
   --radius: 10px;
+}
+
+:root[data-theme="dark"] {
+  --bg: var(--color-background-primary, #141416);
+  --surface: var(--color-background-secondary, #1d1e22);
+  --surface-alt: var(--color-background-tertiary, #27282e);
+  --text: var(--color-text-primary, #f4f4f5);
+  --text-2: var(--color-text-secondary, #b4b4bc);
+  --text-3: var(--color-text-tertiary, #8e8e98);
+  --border: var(--color-border-primary, #31323a);
+  --accent: var(--color-text-info, #60a5fa);
+  --accent-bg: var(--color-background-info, rgba(59, 130, 246, 0.16));
+  --btn-primary-bg: #2563eb;
+  --btn-primary-fg: #ffffff;
+  --ok: var(--color-text-success, #4ade80);
+  --ok-bg: var(--color-background-success, rgba(34, 197, 94, 0.14));
+  --warn: var(--color-text-warning, #fbbf24);
+  --warn-bg: var(--color-background-warning, rgba(245, 158, 11, 0.15));
+  --bad: var(--color-text-danger, #f87171);
+  --bad-bg: var(--color-background-danger, rgba(239, 68, 68, 0.16));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: var(--color-background-primary, #141416);
+    --surface: var(--color-background-secondary, #1d1e22);
+    --surface-alt: var(--color-background-tertiary, #27282e);
+    --text: var(--color-text-primary, #f4f4f5);
+    --text-2: var(--color-text-secondary, #b4b4bc);
+    --text-3: var(--color-text-tertiary, #8e8e98);
+    --border: var(--color-border-primary, #31323a);
+    --accent: var(--color-text-info, #60a5fa);
+    --accent-bg: var(--color-background-info, rgba(59, 130, 246, 0.16));
+    --btn-primary-bg: #2563eb;
+    --btn-primary-fg: #ffffff;
+    --ok: var(--color-text-success, #4ade80);
+    --ok-bg: var(--color-background-success, rgba(34, 197, 94, 0.14));
+    --warn: var(--color-text-warning, #fbbf24);
+    --warn-bg: var(--color-background-warning, rgba(245, 158, 11, 0.15));
+    --bad: var(--color-text-danger, #f87171);
+    --bad-bg: var(--color-background-danger, rgba(239, 68, 68, 0.16));
+  }
 }
 
 * {
@@ -30,6 +74,28 @@ body {
   font-size: 13px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.flex-1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.mt-xs {
+  margin-top: 2px;
+}
+
+.mt-1 {
+  margin-top: 4px;
+}
+
+.sub-note {
+  font-size: 11px;
+  margin-top: 2px;
 }
 
 .shell {
@@ -56,6 +122,12 @@ body {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .brand {
@@ -107,7 +179,7 @@ body {
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .tab-badge {
@@ -187,6 +259,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .card-head {
@@ -276,6 +349,16 @@ body {
   font-size: 12px;
   cursor: pointer;
   color: var(--text);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.select-fluid {
+  max-width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .item-picker {
@@ -307,6 +390,10 @@ body {
   min-width: 0;
 }
 
+.item-title {
+  word-break: break-word;
+}
+
 .btn {
   border: 1px solid var(--border);
   background: var(--surface);
@@ -319,13 +406,21 @@ body {
   cursor: pointer;
 }
 
-.btn:hover { background: var(--surface-alt); }
+.btn:hover:not(:disabled) { background: var(--surface-alt); }
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .btn-primary {
-  background: var(--accent);
-  color: #fff;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
   border-color: transparent;
 }
-.btn-primary:hover { opacity: 0.92; }
+.btn-primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg);
+  opacity: 0.92;
+}
 .btn-sm {
   font-size: 11.5px;
   padding: 3px 8px;
@@ -349,6 +444,13 @@ body {
   gap: 6px;
 }
 
+.table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .suborder-table {
   width: 100%;
   border-collapse: collapse;
@@ -360,16 +462,24 @@ body {
   text-align: left;
   padding: 5px 6px;
   border-bottom: 1px solid var(--border);
+  vertical-align: top;
 }
 
 .suborder-table th {
   color: var(--text-3);
   font-weight: 500;
+  white-space: nowrap;
+}
+
+.suborder-table .item-col {
+  min-width: 110px;
+  word-break: break-word;
 }
 
 .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .empty {
@@ -450,6 +560,10 @@ details.fold > summary {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+details.fold > summary::-webkit-details-marker {
+  display: none;
 }
 
 details.fold > summary::after {
@@ -595,6 +709,8 @@ details.fold[open] > summary::after {
   padding: 0;
   cursor: pointer;
   text-decoration: underline;
+  text-align: left;
+  word-break: break-all;
 }
 
 /* Specs mini-table */
@@ -602,18 +718,19 @@ details.fold[open] > summary::after {
   width: 100%;
   border-collapse: collapse;
   font-size: 11.5px;
+  table-layout: fixed;
 }
 
 .specs-table td {
   padding: 3px 6px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+  word-break: break-word;
 }
 
 .specs-table td:first-child {
   color: var(--text-3);
   width: 38%;
-  white-space: nowrap;
 }
 
 .rule-item {
@@ -625,4 +742,18 @@ details.fold[open] > summary::after {
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
+}
+
+/* Keyboard focus accessibility */
+.tab-btn:focus-visible,
+.btn:focus-visible,
+.mission-item:focus-visible,
+.link-btn:focus-visible,
+details.fold > summary:focus-visible,
+.field input:focus-visible,
+.field select:focus-visible,
+.field textarea:focus-visible,
+input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

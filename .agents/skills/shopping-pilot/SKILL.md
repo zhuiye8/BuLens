@@ -49,7 +49,7 @@ description: >-
 
 ### Step 1 — Load L1 Profile & L2 Mission Context
 - Call `shopping_profile(action="get")` to load the target member's universal principles, `trustedBrands`, `globalRules` (`avoidBrands`, `bannedKeywords`, `minTrustTier`), and any existing `categoryRules` or optional body/apparel fields.
-- Call `compare_ledger(action="list_missions", status="active")` to check active missions, or create/update one via `compare_ledger(action="upsert_mission")` with `title`, `scenario`, `anchors`, `budget`, and `categoryRules`.
+- Call `compare_ledger(action="list_missions", status="active")` to check active missions, or create/update one via `compare_ledger(action="upsert_mission", mission={ title, scenario, anchors, budget, categoryRules })`.
 
 ### Step 2 — Sync L3 Live Coupons & Cart
 - Call `browser_status` then `browser_sync_account` for target platform(s) (`taobao` / `jd`) so `solve_checkout_plan` uses real active vouchers, thresholds, scopes, and expiration dates.

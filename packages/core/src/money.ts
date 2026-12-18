@@ -60,14 +60,23 @@ export function formatYuan(cents: Cents): string {
 /** Exact half-up round(a * b / c) using BigInt to avoid precision loss or overflow. */
 export function mulDivHalfUp(a: Cents, b: number, c: number): Cents {
   assertCents(a, "a");
+  if (!Number.isFinite(b) || !Number.isFinite(c)) {
+    throw new Error(`mulDivHalfUp requires finite b and c, got b=${b}, c=${c}`);
+  }
   if (c <= 0 || a === 0 || b === 0) return 0;
-  const num = BigInt(a) * BigInt(Math.trunc(b));
-  const den = BigInt(Math.trunc(c));
+  const numInt = Math.trunc(b);
+  const denInt = Math.trunc(c);
+  if (denInt <= 0) {
+    throw new Error(`mulDivHalfUp denominator truncates to non-positive integer: ${c}`);
+  }
+  if (numInt === 0) return 0;
+  const num = BigInt(a) * BigInt(numInt);
+  const den = BigInt(denInt);
   const neg = num < 0n;
   const absNum = neg ? -num : num;
   const q = (absNum + den / 2n) / den;
   const signed = neg ? -q : q;
-  return Number(signed);
+  return assertCents(Number(signed), "mulDivHalfUp result");
 }
 
 /**
@@ -101,8 +110,11 @@ export function allocateProportionally(totalCents: Cents, weights: readonly Cent
   if (totalCents === 0) return weights.map(() => 0);
 
   const positiveWeights = weights.map((w) => Math.max(0, assertCents(w, "weight")));
-  const sumW = positiveWeights.reduce((acc, w) => acc + w, 0);
-  if (sumW <= 0) {
+  let bigSum = 0n;
+  for (const w of positiveWeights) {
+    bigSum += BigInt(w);
+  }
+  if (bigSum <= 0n) {
     const out = weights.map(() => 0);
     out[0] = totalCents;
     return out;
@@ -110,7 +122,6 @@ export function allocateProportionally(totalCents: Cents, weights: readonly Cent
 
   const sign = totalCents < 0 ? -1 : 1;
   const absTotal = BigInt(Math.abs(totalCents));
-  const bigSum = BigInt(sumW);
 
   const floors: number[] = [];
   const remainders: Array<{ index: number; rem: bigint; weight: number }> = [];
@@ -140,7 +151,7 @@ export function allocateProportionally(totalCents: Cents, weights: readonly Cent
     }
   }
 
-  return floors.map((v) => v * sign);
+  return floors.map((v) => (v === 0 ? 0 : v * sign));
 }
 
 export type UnitDimension = "mass" | "volume" | "count";

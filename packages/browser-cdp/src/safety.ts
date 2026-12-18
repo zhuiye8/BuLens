@@ -13,15 +13,19 @@ export const DEFAULT_MAX_DETAIL_PAGES = 5;
 export const HARD_MAX_SEARCH_CALLS = 4;
 
 const FORBIDDEN_URL_PATTERNS: RegExp[] = [
-  /buy\.tmall\.com/i,
-  /buy\.taobao\.com/i,
-  /trade\.jd\.com\/shopping\/order/i,
+  /buy\.(?:m\.)?(?:tmall|taobao)\.(?:com|hk)/i,
+  /h5\.m\.taobao\.com\/cart\/order/i,
+  /main\.m\.taobao\.com\/order/i,
+  /trade\.(?:jd\.(?:com|hk)|yiyaojd\.com)/i,
+  /wqdeal\.jd\.com/i,
+  /p\.m\.jd\.com\/norder/i,
   /cashier\./i,
   /alipay\.com/i,
-  /pay\.jd\.com/i,
+  /pay\.(?:jd|tmall|taobao)\.(?:com|hk)/i,
   /confirm_order/i,
   /order\/confirm/i,
   /createOrder/i,
+  /submitOrder/i,
 ];
 
 const FORBIDDEN_ACTION_PATTERNS: RegExp[] = [
@@ -38,13 +42,34 @@ const FORBIDDEN_ACTION_PATTERNS: RegExp[] = [
 
 export function assertLocalCdpUrl(cdpUrl: string): string {
   const parsed = new URL(cdpUrl);
-  const host = parsed.hostname.toLowerCase();
-  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(
-      `Security red line: CDP endpoint must bind to loopback (127.0.0.1/localhost), refused: ${cdpUrl}`,
+      `Security red line: CDP endpoint must use http/https protocol, refused: ${cdpUrl}`,
     );
   }
-  return cdpUrl;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    throw new Error(
+      `Security red line: CDP endpoint must bind to loopback (127.0.0.1/localhost/::1), refused: ${cdpUrl}`,
+    );
+  }
+  return cdpUrl.replace(/\/+$/, "");
+}
+
+function decodeUrlVariants(rawUrl: string): string[] {
+  const variants = [rawUrl];
+  let current = rawUrl;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(current);
+      if (next === current) break;
+      variants.push(next);
+      current = next;
+    } catch {
+      break;
+    }
+  }
+  return variants;
 }
 
 const PLATFORM_ALLOWED_BASE_DOMAINS = [
@@ -63,11 +88,14 @@ export function assertSafeNavigationUrl(url: string): void {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`Refused non-HTTP(S) URL: ${url}`);
   }
-  for (const pat of FORBIDDEN_URL_PATTERNS) {
-    if (pat.test(url)) {
-      throw new Error(
-        `Security red line: navigation to checkout/payment URL is strictly blocked (${url})`,
-      );
+  const variants = decodeUrlVariants(url);
+  for (const candidate of variants) {
+    for (const pat of FORBIDDEN_URL_PATTERNS) {
+      if (pat.test(candidate)) {
+        throw new Error(
+          `Security red line: navigation to checkout/payment URL is strictly blocked (${url})`,
+        );
+      }
     }
   }
 }
@@ -93,6 +121,11 @@ export function assertPlatformUrl(
   assertSafeNavigationUrl(rawUrl);
 
   const parsed = new URL(rawUrl);
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      `Security red line: credentials/userinfo in navigation URL are not allowed (${rawUrl})`,
+    );
+  }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   const allowShorteners = options?.allowShorteners === true;
 
@@ -217,37 +250,74 @@ export class SessionBudgetGuard {
   private maxDetailPages: number;
   private maxSearchCalls: number;
 
+  private static clampCap(val: number | undefined, fallback: number, hardMax: number): number {
+    const n = typeof val === "number" && Number.isFinite(val) ? Math.trunc(val) : fallback;
+    return Math.min(hardMax, Math.max(1, n));
+  }
+
   constructor(
     maxDetailPages = DEFAULT_MAX_DETAIL_PAGES,
     maxSearchCalls = HARD_MAX_SEARCH_CALLS,
   ) {
-    this.maxDetailPages = Math.min(HARD_MAX_DETAIL_PAGES, Math.max(1, maxDetailPages));
-    this.maxSearchCalls = Math.min(HARD_MAX_SEARCH_CALLS, Math.max(1, maxSearchCalls));
+    this.maxDetailPages = SessionBudgetGuard.clampCap(
+      maxDetailPages,
+      DEFAULT_MAX_DETAIL_PAGES,
+      HARD_MAX_DETAIL_PAGES,
+    );
+    this.maxSearchCalls = SessionBudgetGuard.clampCap(
+      maxSearchCalls,
+      HARD_MAX_SEARCH_CALLS,
+      HARD_MAX_SEARCH_CALLS,
+    );
   }
 
-  consumeSearch(): void {
+  assertCanSearch(): void {
     if (this.searchCallsUsed >= this.maxSearchCalls) {
       throw new Error(
         `Search budget reached (${this.searchCallsUsed}/${this.maxSearchCalls}). Pause and report shortlist to user before starting another search.`,
       );
     }
+  }
+
+  consumeSearch(): void {
+    this.assertCanSearch();
     this.searchCallsUsed++;
   }
 
-  consumeDetailPage(): void {
+  refundSearch(): void {
+    if (this.searchCallsUsed > 0) {
+      this.searchCallsUsed--;
+    }
+  }
+
+  assertCanDetailPage(): void {
     if (this.detailPagesOpened >= this.maxDetailPages) {
       throw new Error(
         `Detail page budget reached (${this.detailPagesOpened}/${this.maxDetailPages}). Report collected candidates to user before inspecting more items.`,
       );
     }
+  }
+
+  consumeDetailPage(): void {
+    this.assertCanDetailPage();
     this.detailPagesOpened++;
+  }
+
+  refundDetailPage(): void {
+    if (this.detailPagesOpened > 0) {
+      this.detailPagesOpened--;
+    }
   }
 
   reset(maxDetailPages?: number): void {
     this.detailPagesOpened = 0;
     this.searchCallsUsed = 0;
     if (maxDetailPages !== undefined) {
-      this.maxDetailPages = Math.min(HARD_MAX_DETAIL_PAGES, Math.max(1, maxDetailPages));
+      this.maxDetailPages = SessionBudgetGuard.clampCap(
+        maxDetailPages,
+        this.maxDetailPages,
+        HARD_MAX_DETAIL_PAGES,
+      );
     }
   }
 

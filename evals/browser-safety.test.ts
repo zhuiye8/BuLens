@@ -1,4 +1,4 @@
-import type { Page } from "playwright-core";
+import type { BrowserContext, Page, Route } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
 import {
   assertLocalCdpUrl,
@@ -6,11 +6,15 @@ import {
   assertSafeActionText,
   assertSafeNavigationUrl,
   assertSafePostRedirectPage,
+  clearBrowserCaches,
   detectRiskWall,
+  guessPlatformFromUrl,
   inspectItemViaCdp,
   parseJdSizeRoleText,
   parseJdVouchersFromText,
   parseVouchersFromText,
+  sanitizeEvidenceDirName,
+  searchFunnelViaCdp,
   SessionBudgetGuard,
   ShoppingCdpClient,
   TtlCache,
@@ -385,5 +389,243 @@ describe("Browser CDP Safety Red Lines & Voucher Parser", () => {
       assertSafePostRedirectPage(failingAbortPage, { allowShorteners: false }),
     ).rejects.toThrow(/post-redirect|off-platform/i);
     expect(failingAbortPage.goto).toHaveBeenCalledWith("about:blank");
+  });
+
+  it("15. assertLocalCdpUrl allows IPv6 [::1], strips trailing slashes, and rejects non-HTTP schemes", () => {
+    expect(assertLocalCdpUrl("http://[::1]:9333")).toBe("http://[::1]:9333");
+    expect(assertLocalCdpUrl("http://127.0.0.1:9333/")).toBe("http://127.0.0.1:9333");
+    expect(assertLocalCdpUrl("https://localhost:9333///")).toBe("https://localhost:9333");
+    expect(() => assertLocalCdpUrl("file://localhost/etc/passwd")).toThrow(/http\/https/i);
+    expect(() => assertLocalCdpUrl("ftp://127.0.0.1:9333")).toThrow(/http\/https/i);
+  });
+
+  it("16. Blocks mobile/HK checkout domains, percent-encoded checkout paths, and embedded userinfo", () => {
+    const blockedCheckout = [
+      "https://buy.tmall.hk/order/confirm.htm",
+      "https://buy.m.tmall.com/order/confirm.htm",
+      "https://buy.m.taobao.com/order/index.htm",
+      "https://h5.m.taobao.com/cart/order.html",
+      "https://trade.jd.hk/shopping/order/getOrderInfo.action",
+      "https://trade.yiyaojd.com/shopping/dynamic/order",
+      "https://wqdeal.jd.com/deal/confirmorder/main",
+      "https://pay.tmall.com/cashier",
+      "https://trade.jd.com/shopping/%6frder/getOrderInfo.action",
+      "https://detail.tmall.com/%63onfirm_order",
+      "https://detail.tmall.com/api/%2563onfirm_order",
+    ];
+    for (const url of blockedCheckout) {
+      expect(() => assertSafeNavigationUrl(url)).toThrow(/checkout\/payment/i);
+      expect(() => assertPlatformUrl(url, { allowShorteners: true })).toThrow(/checkout\/payment/i);
+    }
+
+    expect(() =>
+      assertPlatformUrl("https://user:pass@item.jd.com/10001234.html", { allowShorteners: false }),
+    ).toThrow(/userinfo|credentials/i);
+    expect(() =>
+      assertPlatformUrl("https://sub.u.jd.com/abc", { allowShorteners: true }),
+    ).toThrow(/off-platform/i);
+  });
+
+  it("17. Pre-request navigation route guard blocks off-platform/checkout redirects before request leaves Chrome", async () => {
+    let installedHandler: ((route: Route) => unknown) | undefined;
+    const mainFrame = {};
+    const mockPage = {
+      mainFrame: () => mainFrame,
+      route: vi.fn(async (_pattern: string, handler: (route: Route) => unknown) => {
+        installedHandler = handler;
+      }),
+      unrouteAll: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    } as unknown as Page;
+    const mockContext = {
+      newPage: vi.fn(async () => mockPage),
+    } as unknown as BrowserContext;
+
+    const client = new ShoppingCdpClient("http://127.0.0.1:9333");
+    await client.openWorkingPage(mockContext, true);
+    expect(installedHandler).toBeDefined();
+
+    const makeRoute = (url: string, isNav: boolean, resourceType = "document") => {
+      const abort = vi.fn(async () => {});
+      const cont = vi.fn(async () => {});
+      const route = {
+        request: () => ({
+          url: () => url,
+          isNavigationRequest: () => isNav,
+          frame: () => mainFrame,
+          resourceType: () => resourceType,
+        }),
+        abort,
+        continue: cont,
+      } as unknown as Route;
+      return { route, abort, cont };
+    };
+
+    // Blocked off-platform main-frame navigation
+    const evil = makeRoute("https://evil.example.com/phish", true);
+    await installedHandler!(evil.route);
+    expect(evil.abort).toHaveBeenCalledWith("blockedbyclient");
+    expect(evil.cont).not.toHaveBeenCalled();
+
+    // Blocked checkout main-frame navigation
+    const checkout = makeRoute("https://buy.m.tmall.com/order/confirm.htm", true);
+    await installedHandler!(checkout.route);
+    expect(checkout.abort).toHaveBeenCalledWith("blockedbyclient");
+
+    // Allowed platform main-frame navigation
+    const legit = makeRoute("https://detail.tmall.com/item.htm?id=123456", true);
+    await installedHandler!(legit.route);
+    expect(legit.cont).toHaveBeenCalled();
+    expect(legit.abort).not.toHaveBeenCalled();
+
+    // Heavy media aborted on working page
+    const font = makeRoute("https://g.alicdn.com/font.woff2", false, "font");
+    await installedHandler!(font.route);
+    expect(font.abort).toHaveBeenCalled();
+
+    await client.closeWorkingPage(mockPage);
+    expect(mockPage.unrouteAll).toHaveBeenCalledWith({ behavior: "ignoreErrors" });
+    expect(mockPage.close).toHaveBeenCalled();
+  });
+
+  it("18. parseJdVouchersFromText preserves stackableWithMember on '可与超级补贴叠加' and handles '不可与超级补贴'", () => {
+    const sample = `
+      ¥ 150 东券
+      满1500可用
+      2026.12.15 01:00-2026.12.19 23:59
+      可叠加：可与超级补贴叠加，京东价满足券门槛可用
+      立即使用
+      ¥ 60 东券
+      满480可用
+      2026.12.15 01:00-2026.12.19 23:59
+      可叠加：不可与超级补贴叠加
+      立即使用
+    `;
+    const vouchers = parseJdVouchersFromText(sample);
+    const v150 = vouchers.find((v) => v.minSpendCents === 150000);
+    const v60 = vouchers.find((v) => v.minSpendCents === 48000);
+    expect(v150?.stackableWithMember).toBe(true);
+    expect(v60?.stackableWithMember).toBe(false);
+  });
+
+  it("19. parseVouchersFromText counts duplicate Taobao vouchers and parses unconditional 无门槛 red packets", () => {
+    const sample = `
+      88VIP消费券
+      ¥60
+      满480元可用
+      有效期至 2026.12.19 23:59
+      88VIP消费券
+      ¥60
+      满480元可用
+      有效期至 2026.12.19 23:59
+      百亿补贴红包
+      ¥15
+      无门槛可用
+      距失效仅剩 1天2小时
+    `;
+    const vouchers = parseVouchersFromText(sample, "taobao");
+    const v60 = vouchers.find((v) => v.minSpendCents === 48000 && v.discountCents === 6000);
+    const noThresh = vouchers.find((v) => v.minSpendCents === 0 && v.discountCents === 1500);
+    expect(v60?.quantity).toBe(2);
+    expect(noThresh).toBeDefined();
+    expect(noThresh?.name).toContain("无门槛");
+  });
+
+  it("20. SessionBudgetGuard guards against NaN caps, refunds on NEED_HUMAN, and keeps CAPTCHA tab open", async () => {
+    const guard = new SessionBudgetGuard(Number.NaN, Number.NaN);
+    expect(guard.snapshot().maxDetailPages).toBe(5);
+    expect(guard.snapshot().maxSearchCalls).toBe(4);
+    guard.reset(Number.NaN);
+    expect(guard.snapshot().maxDetailPages).toBe(5);
+
+    clearBrowserCaches();
+
+    // NEED_HUMAN on searchFunnelViaCdp refunds search budget AND keeps tab open (never calls page.close)
+    const mockPage = {
+      url: () => "https://sec.taobao.com/punish",
+      close: vi.fn(async () => {}),
+      unrouteAll: vi.fn(async () => {}),
+      bringToFront: vi.fn(async () => {}),
+    } as unknown as Page;
+
+    const searchBudget = new SessionBudgetGuard(5, 4);
+    const fakeSearchClient = {
+      cdpUrl: "http://127.0.0.1:9333",
+      budget: searchBudget,
+      withBrowserContext: vi.fn(async (fn: (ctx: BrowserContext) => Promise<unknown>) =>
+        fn({} as BrowserContext),
+      ),
+      openWorkingPage: vi.fn(async () => mockPage),
+      safeNavigateAndCheck: vi.fn(async () => ({
+        blocked: true,
+        kind: "captcha" as const,
+        reason: "请手动滑块验证",
+      })),
+      releaseWorkingPageForHuman: vi.fn(async () => {
+        await mockPage.unrouteAll({ behavior: "ignoreErrors" });
+        await mockPage.bringToFront();
+      }),
+      closeWorkingPage: vi.fn(async () => {
+        await mockPage.close();
+      }),
+    } as unknown as ShoppingCdpClient;
+
+    const searchRes = await searchFunnelViaCdp(fakeSearchClient, {
+      platform: "tmall",
+      query: "静音风扇",
+    });
+    expect(searchRes.status).toBe("NEED_HUMAN");
+    expect(searchBudget.snapshot().searchCallsUsed).toBe(0);
+    expect(fakeSearchClient.releaseWorkingPageForHuman).toHaveBeenCalledWith(mockPage);
+    expect(mockPage.close).not.toHaveBeenCalled();
+
+    // Connection failure before entering browser context also preserves detail-page budget
+    const failBudget = new SessionBudgetGuard(5, 4);
+    const failingClient = {
+      cdpUrl: "http://127.0.0.1:19999",
+      budget: failBudget,
+      withBrowserContext: vi.fn(async () => {
+        throw new Error("Cannot connect to Shopping Chrome");
+      }),
+    } as unknown as ShoppingCdpClient;
+    await expect(
+      inspectItemViaCdp(failingClient, {
+        url: "https://detail.tmall.com/item.htm?id=123456",
+        evidenceRootDir: "data/evidence",
+      }),
+    ).rejects.toThrow(/Cannot connect/i);
+    expect(failBudget.snapshot().detailPagesOpened).toBe(0);
+  });
+
+  it("21. guessPlatformFromUrl checks hostname only, sanitizeEvidenceDirName handles Windows reserved & CJK IDs, TtlCache purges expired first, and parseJdSizeRoleText drops out-of-range measurements", () => {
+    expect(guessPlatformFromUrl("https://item.taobao.com/item.htm?id=1&from=tmall.com")).toBe(
+      "taobao",
+    );
+    expect(guessPlatformFromUrl("https://www.google.com/search?q=jd.com")).toBe("other");
+    expect(guessPlatformFromUrl("https://item.yiyaojd.com/10001234.html")).toBe("jd");
+
+    expect(sanitizeEvidenceDirName("cand_1")).toBe("cand_1");
+    expect(sanitizeEvidenceDirName("CON")).toBe("item_CON");
+    expect(sanitizeEvidenceDirName("nul")).toBe("item_nul");
+    expect(sanitizeEvidenceDirName("../evil/path")).toMatch(/^evil_path_[0-9a-f]{8}$/);
+    expect(sanitizeEvidenceDirName("商品甲")).not.toBe(sanitizeEvidenceDirName("商品乙"));
+    expect(sanitizeEvidenceDirName("商品A")).not.toBe(sanitizeEvidenceDirName("另一件A"));
+    expect(sanitizeEvidenceDirName("a".repeat(120)).length).toBeLessThanOrEqual(48);
+
+    // TtlCache ignores ttlMs <= 0 without evicting live entries
+    const cache = new TtlCache<string>(5000, 2);
+    cache.set("k1", "v1");
+    cache.set("k2", "v2");
+    cache.set("k3", "v3", 0);
+    expect(cache.get("k1")?.value).toBe("v1");
+    expect(cache.get("k2")?.value).toBe("v2");
+    expect(cache.get("k3")).toBeNull();
+
+    // Out-of-range footLengthCm (99cm > 45) is dropped rather than throwing ZodError
+    const role = parseJdSizeRoleText("姓名：自己\n身高：175cm\n体重：70kg", "脚长：99cm\n鞋码：42码");
+    expect(role).not.toBeNull();
+    expect(role?.heightCm).toBe(175);
+    expect(role?.footLengthCm).toBeUndefined();
+    expect(role?.shoeSize).toBe("42");
   });
 });

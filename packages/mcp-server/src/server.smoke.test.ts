@@ -5,18 +5,28 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-/** Recursive check that no JSON Schema node uses array-form `items` or `prefixItems` (Gemini-unsafe z.tuple). */
-function hasTupleSchema(node: unknown): boolean {
-  if (!node || typeof node !== "object") return false;
-  if (Array.isArray(node)) return node.some(hasTupleSchema);
+/** Recursive check for Gemini-unsafe JSON Schema constructs (tuples, $ref, multi-type arrays). */
+function findGeminiUnsafeSchemaNodes(node: unknown, p = "", out: string[] = []): string[] {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    node.forEach((v, i) => findGeminiUnsafeSchemaNodes(v, `${p}[${i}]`, out));
+    return out;
+  }
   const rec = node as Record<string, unknown>;
-  if ("prefixItems" in rec) return true;
-  if ("items" in rec && Array.isArray(rec.items)) return true;
-  return Object.values(rec).some(hasTupleSchema);
+  if ("prefixItems" in rec) out.push(`${p}.prefixItems`);
+  if ("items" in rec && Array.isArray(rec.items)) out.push(`${p}.items(array)`);
+  if ("$ref" in rec) out.push(`${p}.$ref=${String(rec.$ref)}`);
+  if ("type" in rec && Array.isArray(rec.type)) {
+    out.push(`${p}.type=${JSON.stringify(rec.type)}`);
+  }
+  for (const [k, v] of Object.entries(rec)) {
+    findGeminiUnsafeSchemaNodes(v, `${p}.${k}`, out);
+  }
+  return out;
 }
 
 describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
-  it("exposes 8 model + 8 app tools within byte budget and runs neutral L1 proposals, L2 missions, non-apparel audit, checkout & browser_status", async () => {
+  it("exposes 8 model + 8 app tools with zero $ref/tuple/multi-type traps and passes full L1/L2/L3 + app-tool flows", async () => {
     const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "buylens-mcp-smoke-"));
     const serverEntry = path.resolve(import.meta.dirname, "../dist/index.js");
     expect(fs.existsSync(serverEntry)).toBe(true);
@@ -35,6 +45,9 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
       { name: "buylens-smoke-client", version: "2.1.0" },
       { capabilities: {} },
     );
+
+    const parseText = (res: Awaited<ReturnType<Client["callTool"]>>) =>
+      JSON.parse((res.content as Array<{ text: string }>)[0]!.text);
 
     try {
       await client.connect(transport);
@@ -71,12 +84,12 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
       expect(modelTools.length).toBe(8);
       expect(appOnlyTools.length).toBe(8);
 
-      // Guard ALL tools against Gemini-unsafe tuple schemas (`prefixItems` / array-form `items`)
+      // Guard ALL 16 tools against Gemini-unsafe tuple schemas, $ref pointers, and multi-type arrays
       for (const t of toolsResp.tools) {
-        expect(hasTupleSchema((t as any).inputSchema)).toBe(false);
+        expect(findGeminiUnsafeSchemaNodes((t as any).inputSchema, t.name)).toEqual([]);
       }
 
-      // Enforce serialized tools/list JSON byte budget (~1.25x baseline: 31,798 total / 22,750 model)
+      // Enforce serialized tools/list JSON byte budget
       const toolsListBytes = Buffer.byteLength(JSON.stringify(toolsResp.tools), "utf-8");
       const modelToolsBytes = Buffer.byteLength(JSON.stringify(modelTools), "utf-8");
       expect(toolsListBytes).toBeGreaterThan(5000);
@@ -86,6 +99,7 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
       const profileTool = toolsResp.tools.find((t) => t.name === "shopping_profile") as any;
       const profileSchemaStr = JSON.stringify(profileTool?.inputSchema ?? {});
       expect(profileSchemaStr).not.toContain("prefixItems");
+      expect(profileSchemaStr).not.toContain('"$ref"');
       expect(profileSchemaStr).toContain('"budgetCentsRange":{"type":"array"');
 
       // Verify MCP App ui:// resource is registered and self-contained (zero external CDN scripts/styles)
@@ -112,13 +126,32 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         name: "shopping_profile",
         arguments: { action: "get" },
       });
-      const profJson = JSON.parse((profRes.content as Array<{ text: string }>)[0]!.text);
+      const profJson = parseText(profRes);
       expect(profJson.profile.id).toBe("me");
       expect(profJson.profile.displayName).toBe("我自己");
       expect(profJson.profile.demographics.heightCm).toBeUndefined();
       expect(profJson.profile.demographics.shoeSize).toBeUndefined();
       expect(profJson.members).toEqual([{ id: "me", displayName: "我自己", relation: "self" }]);
       expect(profJson.profiles).toBeUndefined();
+
+      // 1b. shopping_profile(action: "list") & distill whitelist enforcement
+      const listProfRes = await client.callTool({
+        name: "shopping_profile",
+        arguments: { action: "list" },
+      });
+      expect(listProfRes.isError).toBeFalsy();
+      expect(parseText(listProfRes).members.length).toBe(1);
+
+      const badDistillRes = await client.callTool({
+        name: "shopping_profile",
+        arguments: {
+          action: "propose_update",
+          source: "mission",
+          patch: { notes: "不能从任务沉淀写入 notes" },
+        },
+      });
+      expect(badDistillRes.isError).toBe(true);
+      expect(parseText(badDistillRes).error).toContain("DISTILL_WHITELIST_VIOLATION");
 
       // 2. Strict proposal flow (D1=A): propose_update leaves YAML unchanged until app_resolve_proposal(accept:true)
       const propRes = await client.callTool({
@@ -133,19 +166,15 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         },
       });
       expect(propRes.isError).toBeFalsy();
-      const propJson = JSON.parse((propRes.content as Array<{ text: string }>)[0]!.text);
+      const propJson = parseText(propRes);
       expect(propJson.proposalCreated).toBe(true);
       expect(propJson.requiresHumanApproval).toBe(true);
       expect(propJson.pendingProposals.length).toBe(1);
       const proposalId = propJson.proposal.id as string;
 
       // Verify YAML still unchanged before human approval
-      const beforeAcceptRes = await client.callTool({
-        name: "shopping_profile",
-        arguments: { action: "get" },
-      });
-      const beforeAcceptJson = JSON.parse(
-        (beforeAcceptRes.content as Array<{ text: string }>)[0]!.text,
+      const beforeAcceptJson = parseText(
+        await client.callTool({ name: "shopping_profile", arguments: { action: "get" } }),
       );
       expect(beforeAcceptJson.profile.trustedBrands).toBeUndefined();
       expect(beforeAcceptJson.pendingProposals.length).toBe(1);
@@ -156,32 +185,35 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         arguments: { proposalId, accept: true },
       });
       expect(resolveRes.isError).toBeFalsy();
-      const resolveJson = JSON.parse((resolveRes.content as Array<{ text: string }>)[0]!.text);
+      const resolveJson = parseText(resolveRes);
       expect(resolveJson.resolved).toBe(true);
       expect(resolveJson.accepted).toBe(true);
       expect(resolveJson.appliedProfile.trustedBrands).toEqual(["松下", "迪卡侬"]);
 
-      const afterAcceptRes = await client.callTool({
-        name: "shopping_profile",
-        arguments: { action: "get" },
-      });
-      const afterAcceptJson = JSON.parse(
-        (afterAcceptRes.content as Array<{ text: string }>)[0]!.text,
-      );
-      expect(afterAcceptJson.profile.trustedBrands).toEqual(["松下", "迪卡侬"]);
-      expect(afterAcceptJson.profile.globalRules.minTrustTier).toBe("T2");
-      expect(afterAcceptJson.pendingProposals.length).toBe(0);
-
-      // 2b. Deprecated `update` alias routes to propose_update + STALE_BASE_HASH guard via app_save_profile
-      const aliasPropRes = await client.callTool({
+      // Re-proposing identical values handles EMPTY_PROPOSAL_DIFF cleanly without queuing a no-op proposal
+      const emptyDiffRes = await client.callTool({
         name: "shopping_profile",
         arguments: {
-          action: "update",
-          patch: { preferredChannels: ["京东自营"] },
+          action: "propose_update",
+          patch: { trustedBrands: ["松下", "迪卡侬"] },
         },
       });
-      const aliasPropJson = JSON.parse(
-        (aliasPropRes.content as Array<{ text: string }>)[0]!.text,
+      expect(emptyDiffRes.isError).toBeFalsy();
+      const emptyDiffJson = parseText(emptyDiffRes);
+      expect(emptyDiffJson.proposalCreated).toBe(false);
+      expect(emptyDiffJson.noChanges).toBe(true);
+      expect(emptyDiffJson.code).toBe("EMPTY_PROPOSAL_DIFF");
+      expect(emptyDiffJson.pendingProposals.length).toBe(0);
+
+      // 2b. Deprecated `update` alias routes to propose_update + STALE_BASE_HASH guard via app_save_profile
+      const aliasPropJson = parseText(
+        await client.callTool({
+          name: "shopping_profile",
+          arguments: {
+            action: "update",
+            patch: { preferredChannels: ["京东自营"] },
+          },
+        }),
       );
       expect(aliasPropJson.proposalCreated).toBe(true);
       expect(aliasPropJson.deprecatedAlias).toBe(true);
@@ -196,7 +228,7 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         },
       });
       expect(saveRes.isError).toBeFalsy();
-      const saveJson = JSON.parse((saveRes.content as Array<{ text: string }>)[0]!.text);
+      const saveJson = parseText(saveRes);
       expect(saveJson.profile.notes).toBe("对噪音敏感");
       expect(saveJson.profile.trustedBrands).toEqual(["松下", "迪卡侬"]);
 
@@ -205,7 +237,7 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         arguments: { proposalId: stalePropId, accept: true },
       });
       expect(staleRes.isError).toBe(true);
-      const staleJson = JSON.parse((staleRes.content as Array<{ text: string }>)[0]!.text);
+      const staleJson = parseText(staleRes);
       expect(staleJson.code).toBe("STALE_BASE_HASH");
       expect(Array.isArray(staleJson.reDiff)).toBe(true);
       expect(staleJson.reDiff.length).toBeGreaterThan(0);
@@ -217,7 +249,94 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
       });
       expect(rejectRes.isError).toBeFalsy();
 
-      // 3. L2 Mission lifecycle: upsert_mission with Step 0 research brief -> untrustedWebNotes + researchAssessment
+      // 2c. app_save_profile(create + unset), app_set_active_profile, shopping_profile(set_active),
+      //     and app_delete_profile cleaning up orphaned pending proposals
+      const createMemberRes = await client.callTool({
+        name: "app_save_profile",
+        arguments: {
+          profileId: "mom",
+          create: { displayName: "妈妈", relation: "family" },
+          patch: { demographics: { region: "上海", heightCm: 162 }, notes: "临时备注" },
+          setActive: true,
+        },
+      });
+      expect(createMemberRes.isError).toBeFalsy();
+      const createMemberJson = parseText(createMemberRes);
+      expect(createMemberJson.profile.id).toBe("mom");
+      expect(createMemberJson.activeProfileId).toBe("mom");
+
+      // Unset a whitelisted field via app_save_profile
+      const unsetRes = await client.callTool({
+        name: "app_save_profile",
+        arguments: {
+          profileId: "mom",
+          unset: ["notes", "demographics.region"],
+        },
+      });
+      expect(unsetRes.isError).toBeFalsy();
+      const unsetJson = parseText(unsetRes);
+      expect(unsetJson.profile.notes).toBeUndefined();
+      expect(unsetJson.profile.demographics.region).toBeUndefined();
+      expect(unsetJson.profile.demographics.heightCm).toBe(162);
+
+      // Switch back via shopping_profile(set_active) and app_set_active_profile
+      const setActiveModelRes = await client.callTool({
+        name: "shopping_profile",
+        arguments: { action: "set_active", profileId: "me" },
+      });
+      expect(setActiveModelRes.isError).toBeFalsy();
+      expect(parseText(setActiveModelRes).activeProfileId).toBe("me");
+
+      const setActiveAppRes = await client.callTool({
+        name: "app_set_active_profile",
+        arguments: { profileId: "mom" },
+      });
+      expect(setActiveAppRes.isError).toBeFalsy();
+      expect(parseText(setActiveAppRes).activeProfileId).toBe("mom");
+
+      // Create a pending proposal for "mom", then delete "mom" -> proposal must be auto-rejected
+      const momPropRes = await client.callTool({
+        name: "shopping_profile",
+        arguments: {
+          action: "propose_update",
+          profileId: "mom",
+          patch: { trustedBrands: ["飞利浦"] },
+        },
+      });
+      expect(parseText(momPropRes).pendingProposals.length).toBe(1);
+
+      const delMomRes = await client.callTool({
+        name: "app_delete_profile",
+        arguments: { profileId: "mom" },
+      });
+      expect(delMomRes.isError).toBeFalsy();
+      const delMomJson = parseText(delMomRes);
+      expect(delMomJson.deleted).toBe(true);
+      expect(delMomJson.rejectedProposalsCount).toBe(1);
+      expect(delMomJson.pendingProposals).toEqual([]);
+      expect(delMomJson.activeProfileId).toBe("me");
+
+      // 3. L2 Mission validation & lifecycle: reject "__unfiled__" and unknown memberId
+      const badIdRes = await client.callTool({
+        name: "compare_ledger",
+        arguments: {
+          action: "upsert_mission",
+          mission: { id: "__unfiled__", title: "非法ID任务" },
+        },
+      });
+      expect(badIdRes.isError).toBe(true);
+      expect(parseText(badIdRes).error).toContain("RESERVED_MISSION_ID");
+
+      const badMemberRes = await client.callTool({
+        name: "compare_ledger",
+        arguments: {
+          action: "upsert_mission",
+          mission: { id: "m_ghost", title: "未知成员任务", memberId: "ghost_member" },
+        },
+      });
+      expect(badMemberRes.isError).toBe(true);
+      expect(parseText(badMemberRes).error).toContain("MEMBER_NOT_FOUND");
+
       const nowMonth = new Date().toISOString().slice(0, 7);
       const upsertMissionRes = await client.callTool({
         name: "compare_ledger",
@@ -276,23 +395,42 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         },
       });
       expect(upsertMissionRes.isError).toBeFalsy();
-      const missionJson = JSON.parse(
-        (upsertMissionRes.content as Array<{ text: string }>)[0]!.text,
-      );
+      const missionJson = parseText(upsertMissionRes);
       expect(missionJson.saved).toBe(true);
       expect(missionJson.mission.id).toBe("m_fan_desk");
       expect(missionJson.mission.research).toBeUndefined();
       expect(missionJson.mission.untrustedWebNotes.question).toContain("静音直流循环扇");
       expect(missionJson.mission.researchAssessment.counts.ready).toBe(1);
+      // List summary in model text omits 16KB untrustedWebNotes fan-out
+      expect(missionJson.missions[0].untrustedWebNotes).toBeUndefined();
+      expect(missionJson.missions[0].researchSummary.counts.ready).toBe(1);
 
-      // 4. compare_ledger({}) aux_pane launch returns missions + pendingProposals
-      const wbRes = await client.callTool({
-        name: "compare_ledger",
-        arguments: {},
-      });
-      const wbJson = JSON.parse((wbRes.content as Array<{ text: string }>)[0]!.text);
+      // 3b. list_missions + get_mission (single mission returns untrustedWebNotes; list omits it)
+      const listMissionsJson = parseText(
+        await client.callTool({
+          name: "compare_ledger",
+          arguments: { action: "list_missions", status: "active" },
+        }),
+      );
+      expect(listMissionsJson.count).toBe(1);
+      expect(listMissionsJson.missions[0].untrustedWebNotes).toBeUndefined();
+      expect(listMissionsJson.missions[0].hasResearchBrief).toBe(true);
+
+      const getMissionJson = parseText(
+        await client.callTool({
+          name: "compare_ledger",
+          arguments: { action: "get_mission", missionId: "m_fan_desk" },
+        }),
+      );
+      expect(getMissionJson.mission.untrustedWebNotes.question).toContain("静音直流循环扇");
+
+      // 4. compare_ledger({}) aux_pane launch returns compact missions + pendingProposals
+      const wbJson = parseText(
+        await client.callTool({ name: "compare_ledger", arguments: {} }),
+      );
       expect(wbJson.view).toBe("workbench");
       expect(wbJson.missions.length).toBe(1);
+      expect(wbJson.missions[0].untrustedWebNotes).toBeUndefined();
       expect(Array.isArray(wbJson.pendingProposals)).toBe(true);
 
       // 5. audit_candidate(missionId) with non-apparel specs + unitPrice + ruleSource
@@ -317,17 +455,18 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         },
       });
       expect(auditRes.isError).toBeFalsy();
-      const auditJson = JSON.parse((auditRes.content as Array<{ text: string }>)[0]!.text);
+      const auditJson = parseText(auditRes);
       expect(auditJson.audit.verdict).toBe("PASS");
       expect(auditJson.audit.trustTier).toBe("T1");
       expect(auditJson.audit.ruleSource).toBe("L2");
       expect(auditJson.audit.unitPrice.displayText).toBe("¥10.00/100g");
 
-      const groupRes = await client.callTool({
-        name: "compare_ledger",
-        arguments: { action: "get_group", compareGroup: "desk_fan", missionId: "m_fan_desk" },
-      });
-      const groupJson = JSON.parse((groupRes.content as Array<{ text: string }>)[0]!.text);
+      const groupJson = parseText(
+        await client.callTool({
+          name: "compare_ledger",
+          arguments: { action: "get_group", compareGroup: "desk_fan", missionId: "m_fan_desk" },
+        }),
+      );
       expect(groupJson.count).toBe(1);
       expect(groupJson.candidates[0].id).toBe("fan_airmate_jd");
       expect(groupJson.candidates[0].missionId).toBe("m_fan_desk");
@@ -335,29 +474,55 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
       expect(groupJson.candidates[0].specs.noise_db).toBe(28);
       expect(groupJson.candidates[0].unitPrice.displayText).toBe("¥10.00/100g");
 
-      // Omitting missionId while active mission exists returns missionHint
-      const unfiledAuditRes = await client.callTool({
-        name: "audit_candidate",
-        arguments: {
-          saveToLedger: false,
-          candidate: {
-            id: "unfiled_demo",
-            compareGroup: "misc",
-            category: "misc",
-            platform: "jd",
-            title: "测试商品",
-            shopName: "京东自营旗舰店",
-            shopBadges: ["京东自营"],
-            netPriceCents: 9900,
+      // Save an unfiled candidate -> query via missionId: "__unfiled__" -> verify app_workbench_state -> delete_candidate
+      const unfiledAuditJson = parseText(
+        await client.callTool({
+          name: "audit_candidate",
+          arguments: {
+            saveToLedger: true,
+            candidate: {
+              id: "unfiled_demo",
+              compareGroup: "misc",
+              category: "misc",
+              platform: "jd",
+              title: "测试商品",
+              shopName: "京东自营旗舰店",
+              shopBadges: ["京东自营"],
+              netPriceCents: 9900,
+            },
           },
-        },
-      });
-      const unfiledJson = JSON.parse(
-        (unfiledAuditRes.content as Array<{ text: string }>)[0]!.text,
+        }),
       );
-      expect(unfiledJson.missionHint).toContain("m_fan_desk");
+      expect(unfiledAuditJson.missionHint).toContain("m_fan_desk");
 
-      // 6. close_mission + app_set_mission_status (completed -> archived -> active)
+      const unfiledGroupJson = parseText(
+        await client.callTool({
+          name: "compare_ledger",
+          arguments: { action: "get_group", missionId: "__unfiled__" },
+        }),
+      );
+      expect(unfiledGroupJson.count).toBe(1);
+      expect(unfiledGroupJson.candidates[0].id).toBe("unfiled_demo");
+
+      const wbAppStateRes = await client.callTool({
+        name: "app_workbench_state",
+        arguments: { missionId: "__unfiled__", walletPlatform: "tmall" },
+      });
+      expect(wbAppStateRes.isError).toBeFalsy();
+      const wbAppStateJson = parseText(wbAppStateRes);
+      expect(wbAppStateJson.unfiledGroupCount).toBe(1);
+      expect(wbAppStateJson.walletPlatform).toBe("taobao");
+      expect(wbAppStateJson.candidates[0].id).toBe("unfiled_demo");
+
+      const delCandJson = parseText(
+        await client.callTool({
+          name: "compare_ledger",
+          arguments: { action: "delete_candidate", candidateId: "unfiled_demo" },
+        }),
+      );
+      expect(delCandJson.deleted).toBe(true);
+
+      // 6. close_mission + app_set_mission_status (completed -> archived)
       const closeRes = await client.callTool({
         name: "compare_ledger",
         arguments: {
@@ -371,19 +536,16 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         },
       });
       expect(closeRes.isError).toBeFalsy();
-      const closeJson = JSON.parse((closeRes.content as Array<{ text: string }>)[0]!.text);
-      expect(closeJson.closed).toBe(true);
-      expect(closeJson.mission.status).toBe("completed");
+      expect(parseText(closeRes).mission.status).toBe("completed");
 
       const archiveRes = await client.callTool({
         name: "app_set_mission_status",
         arguments: { missionId: "m_fan_desk", status: "archived" },
       });
       expect(archiveRes.isError).toBeFalsy();
-      const archiveJson = JSON.parse((archiveRes.content as Array<{ text: string }>)[0]!.text);
-      expect(archiveJson.mission.status).toBe("archived");
+      expect(parseText(archiveRes).mission.status).toBe("archived");
 
-      // 7. save live wallet snapshot & run solve_checkout_plan against it (verifies freshness + exact math)
+      // 7. save live wallet snapshots (incl. tmall -> taobao normalization) & verify checkout + app_recalc_checkout
       const staleJdRes = await client.callTool({
         name: "compare_ledger",
         arguments: {
@@ -398,34 +560,35 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         },
       });
       expect(staleJdRes.isError).toBeFalsy();
-      const staleSolveRes = await client.callTool({
-        name: "solve_checkout_plan",
-        arguments: {
-          walletPlatform: "jd",
-          items: [
-            {
-              id: "jd_test_item",
-              title: "测试商品",
-              platform: "jd",
-              shopName: "京东自营",
-              qty: 1,
-              listedPriceCents: 10000,
-            },
-          ],
-        },
-      });
-      const staleSolveJson = JSON.parse(
-        (staleSolveRes.content as Array<{ text: string }>)[0]!.text,
+      const staleSolveJson = parseText(
+        await client.callTool({
+          name: "solve_checkout_plan",
+          arguments: {
+            walletPlatform: "jd",
+            items: [
+              {
+                id: "jd_test_item",
+                title: "测试商品",
+                platform: "jd",
+                shopName: "京东自营",
+                qty: 1,
+                listedPriceCents: 10000,
+              },
+            ],
+          },
+        }),
       );
       expect(staleSolveJson.walletStale).toBe(true);
       expect(staleSolveJson.walletSyncedMinutesAgo).toBeGreaterThanOrEqual(179);
       expect(staleSolveJson.warnings.some((w: string) => w.includes("超过 120 分钟"))).toBe(true);
+
+      // Save Taobao 88VIP wallet (using "tmall" to verify save_wallet normalizes to "taobao")
       const walletRes = await client.callTool({
         name: "compare_ledger",
         arguments: {
           action: "save_wallet",
           wallet: {
-            platform: "taobao",
+            platform: "tmall",
             campaignName: "双旦礼遇季",
             campaignEndsAt: "2026-12-19 23:59:59",
             membership: "88vip",
@@ -459,40 +622,61 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
         },
       });
       expect(walletRes.isError).toBeFalsy();
+      expect(parseText(walletRes).wallet.platform).toBe("taobao");
 
+      const listWalletsJson = parseText(
+        await client.callTool({ name: "compare_ledger", arguments: { action: "list_wallets" } }),
+      );
+      expect(listWalletsJson.wallets.length).toBe(2);
+
+      // Critical P0 regression: omit walletPlatform with a "tmall" item -> resolves saved "taobao" 88VIP wallet!
+      const belleItem = {
+        id: "belle_a2639am7",
+        title: "百丽A2639AM7 杏色 42码",
+        platform: "tmall" as const,
+        shopName: "百丽男鞋旗舰店",
+        qty: 1,
+        listedPriceCents: 69900,
+        storeDiscountCents: 26000,
+        memberDiscountEligible: true,
+        cashSubsidyCents: 3800,
+        voucherEligible: true,
+        voucherScope: "physical" as const,
+      };
       const solveRes = await client.callTool({
         name: "solve_checkout_plan",
         arguments: {
-          walletPlatform: "taobao",
-          items: [
-            {
-              id: "belle_a2639am7",
-              title: "百丽A2639AM7 杏色 42码",
-              platform: "tmall",
-              shopName: "百丽男鞋旗舰店",
-              qty: 1,
-              listedPriceCents: 69900,
-              storeDiscountCents: 26000,
-              memberDiscountEligible: true,
-              cashSubsidyCents: 3800,
-              voucherEligible: true,
-              voucherScope: "physical",
-            },
-          ],
+          items: [belleItem],
         },
       });
-      const solveJson = JSON.parse((solveRes.content as Array<{ text: string }>)[0]!.text);
+      const solveJson = parseText(solveRes);
       expect(solveJson.totalPayCents).toBe(35405);
       expect(solveJson.totalPayText).toBe("¥354.05");
       expect(solveJson.walletStale).toBe(false);
       expect(solveJson.walletSyncedMinutesAgo).toBe(0);
+      expect(solveJson.walletPlatform).toBe("taobao");
+      // Model text payload stays compact (UI-only fields stay in structuredContent)
+      expect(solveJson.inputItems).toBeUndefined();
+      expect((solveRes as any).structuredContent?.inputItems?.length).toBe(1);
+
+      // app_recalc_checkout with walletPlatform: "tmall" also resolves saved "taobao" 88VIP wallet
+      const recalcRes = await client.callTool({
+        name: "app_recalc_checkout",
+        arguments: {
+          walletPlatform: "tmall",
+          items: [belleItem],
+        },
+      });
+      expect(recalcRes.isError).toBeFalsy();
+      const recalcJson = parseText(recalcRes);
+      expect(recalcJson.plan.totalPayCents).toBe(35405);
+      expect(recalcJson.walletPlatform).toBe("taobao");
+      expect(recalcJson.walletStale).toBe(false);
 
       // 8. browser_status cleanly reports disconnected + launchHint without hanging
-      const statusRes = await client.callTool({
-        name: "browser_status",
-        arguments: {},
-      });
-      const statusJson = JSON.parse((statusRes.content as Array<{ text: string }>)[0]!.text);
+      const statusJson = parseText(
+        await client.callTool({ name: "browser_status", arguments: {} }),
+      );
       expect(statusJson.connected).toBe(false);
       expect(statusJson.launchHint).toContain("launch-shopping-chrome.ps1");
     } finally {

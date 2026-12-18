@@ -54,35 +54,75 @@ const TWO_LEVEL_PUBLIC_SUFFIXES = new Set<string>([
   "com.hk",
   "org.hk",
   "edu.hk",
+  "gov.hk",
   "com.tw",
   "org.tw",
   "edu.tw",
+  "gov.tw",
   "com.au",
   "net.au",
   "org.au",
   "com.sg",
   "co.kr",
   "or.kr",
+  "com.br",
+  "com.my",
+  "co.nz",
+  "co.in",
+  "com.mx",
+  "co.za",
 ]);
+
+function isPrivateOrLoopbackHost(host: string): boolean {
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.includes(":")
+  ) {
+    return true;
+  }
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Extracts a normalized registrable domain (eTLD+1) strictly from a URL's hostname.
- * Returns null for invalid or non-http(s) URLs.
+ * Returns null for invalid, non-http(s), loopback/private, single-label, or bare public-suffix URLs.
  */
 export function extractRegistrableDomain(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-    if (!host) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    if (!host || !host.includes(".") || isPrivateOrLoopbackHost(host)) return null;
 
-    // IPv4 / IPv6 / localhost returned as-is
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":") || !host.includes(".")) {
+    // Public IPv4 returned as-is
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
       return host;
     }
 
     const parts = host.split(".").filter(Boolean);
-    if (parts.length <= 2) return parts.join(".");
+    if (parts.length < 2) return null;
+    if (parts.length === 2) {
+      const joined = parts.join(".");
+      return TWO_LEVEL_PUBLIC_SUFFIXES.has(joined) ? null : joined;
+    }
 
     const lastTwo = parts.slice(-2).join(".");
     if (TWO_LEVEL_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
@@ -106,10 +146,34 @@ function isWithinFreshnessWindow(
   const month = Number.parseInt(match[2]!, 10);
   if (month < 1 || month > 12) return false;
 
+  const dayStr = match[3];
+  if (dayStr !== undefined) {
+    const day = Number.parseInt(dayStr, 10);
+    if (day < 1 || day > 31) return false;
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return false;
+    }
+    // Allow at most +1 day for UTC vs +08:00 timezone skew
+    if (check.getTime() > nowDate.getTime() + 86_400_000) {
+      return false;
+    }
+  } else {
+    // YYYY-MM: allow next month ONLY when UTC+1 day crosses into that month (timezone skew)
+    const maxNow = new Date(nowDate.getTime() + 86_400_000);
+    const maxNowIdx = maxNow.getUTCFullYear() * 12 + maxNow.getUTCMonth();
+    const pubIdxCheck = year * 12 + (month - 1);
+    if (pubIdxCheck > maxNowIdx) return false;
+  }
+
   const nowIdx = nowDate.getUTCFullYear() * 12 + nowDate.getUTCMonth();
   const pubIdx = year * 12 + (month - 1);
   const ageMonths = nowIdx - pubIdx;
-  return ageMonths >= -1 && ageMonths <= freshnessMonths;
+  return ageMonths <= freshnessMonths;
 }
 
 /**
@@ -130,15 +194,16 @@ export function assessLead(
 
   const sourceDomains = lead.sources.map((s) => extractRegistrableDomain(s.url));
   const distinctDomains = [...new Set(sourceDomains.filter((d): d is string => d !== null))];
+  const validSources = lead.sources.filter((_, idx) => sourceDomains[idx] !== null);
 
-  const hasIndependentSource = lead.sources.some(
+  const hasIndependentSource = validSources.some(
     (s) => !NON_INDEPENDENT_SOURCE_TYPES.has(s.type),
   );
   const allNonIndependent =
-    lead.sources.length > 0 &&
-    lead.sources.every((s) => NON_INDEPENDENT_SOURCE_TYPES.has(s.type));
+    validSources.length > 0 &&
+    validSources.every((s) => NON_INDEPENDENT_SOURCE_TYPES.has(s.type));
 
-  const hasFreshSource = lead.sources.some((s) =>
+  const hasFreshSource = validSources.some((s) =>
     isWithinFreshnessWindow(s.publishedAt, nowDate, freshnessMonths),
   );
 
@@ -149,10 +214,12 @@ export function assessLead(
   const hasValidNegativeCheck = Boolean(
     lead.negativeCheck &&
       !isSevereNegative &&
-      (validNegativeUrls.length >= 1 || lead.negativeCheck.noFindingsConfirmed === true),
+      (validNegativeUrls.length >= 1 ||
+        (lead.negativeCheck.verdict === "clean" &&
+          lead.negativeCheck.noFindingsConfirmed === true)),
   );
 
-  const hasConOrNeutralSource = lead.sources.some(
+  const hasConOrNeutralSource = validSources.some(
     (s) => s.stance === "con" || s.stance === "neutral",
   );
   const hasCounterEvidence = hasConOrNeutralSource || validNegativeUrls.length >= 1;
