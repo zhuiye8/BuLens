@@ -31,38 +31,46 @@ const server = new McpServer({
   version: "2.1.0",
 });
 
-// UI Resource for MCP Apps (Antigravity & Goose compatible SEP-1865)
-server.registerResource(
-  "拾度 · Curato 买手工作台",
-  WORKBENCH_APP_URI,
-  {
-    title: "拾度 · Curato",
-    description: "多成员长期偏好档案、全品类购物任务与调研简报、跨店证据横评卡与 0-Token 凑单拆单面板",
-    mimeType: "text/html;profile=mcp-app",
-    _meta: {
-      ui: { prefersBorder: false },
-    },
-  },
-  async () => {
-    const html = fs.existsSync(WORKBENCH_HTML_PATH)
-      ? fs.readFileSync(WORKBENCH_HTML_PATH, "utf-8")
-      : "<!doctype html><html><body><p>BuyLens Workbench UI not built yet. Run pnpm --filter @buylens/mcp-app build.</p></body></html>";
-    return {
-      contents: [
-        {
-          uri: WORKBENCH_APP_URI,
-          mimeType: "text/html;profile=mcp-app",
-          text: html,
-        },
-      ],
-    };
-  },
-);
+const DISABLE_APP_TOOLS =
+  process.env.CURATO_DISABLE_APP_TOOLS === "1" ||
+  process.env.CURATO_DISABLE_APP_TOOLS?.toLowerCase() === "true";
 
-// Register 8 model-visible tools + 8 app-only tools
+// UI Resource for MCP Apps (Antigravity & Goose compatible SEP-1865)
+if (!DISABLE_APP_TOOLS) {
+  server.registerResource(
+    "拾度 · Curato 买手工作台",
+    WORKBENCH_APP_URI,
+    {
+      title: "拾度 · Curato",
+      description: "多成员长期偏好档案、全品类购物任务与调研简报、跨店证据横评卡与 0-Token 凑单拆单面板",
+      mimeType: "text/html;profile=mcp-app",
+      _meta: {
+        ui: { prefersBorder: false },
+      },
+    },
+    async () => {
+      const html = fs.existsSync(WORKBENCH_HTML_PATH)
+        ? fs.readFileSync(WORKBENCH_HTML_PATH, "utf-8")
+        : "<!doctype html><html><body><p>BuyLens Workbench UI not built yet. Run pnpm --filter @buylens/mcp-app build.</p></body></html>";
+      return {
+        contents: [
+          {
+            uri: WORKBENCH_APP_URI,
+            mimeType: "text/html;profile=mcp-app",
+            text: html,
+          },
+        ],
+      };
+    },
+  );
+}
+
+// Register 8 model-visible tools (+ 8 app-only tools unless disabled for non-MCP-App hosts like DSH)
 registerBrowserTools({ server, ledger, cdp, evidenceDir: EVIDENCE_DIR });
 registerShoppingTools({ server, profileStore, ledger, cdp });
-registerAppTools({ server, profileStore, ledger, cdp });
+if (!DISABLE_APP_TOOLS) {
+  registerAppTools({ server, profileStore, ledger, cdp });
+}
 
 let shuttingDown = false;
 async function shutdown(exitCode: number | null): Promise<void> {

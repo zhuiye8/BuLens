@@ -684,4 +684,40 @@ describe("BuyLens v2 (Curato) MCP Server End-to-End Stdio Smoke Test", () => {
       fs.rmSync(tmpDataDir, { recursive: true, force: true });
     }
   }, 20000);
+
+  it("exposes only the 8 model-visible tools when CURATO_DISABLE_APP_TOOLS=1 (DSH/headless mode)", async () => {
+    const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "buylens-mcp-headless-"));
+    const serverEntry = path.resolve(import.meta.dirname, "../dist/index.js");
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [serverEntry],
+      env: {
+        ...process.env,
+        BUYLENS_DATA_DIR: tmpDataDir,
+        BUYLENS_CDP_URL: "http://127.0.0.1:19334",
+        CURATO_DISABLE_APP_TOOLS: "1",
+      },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "buylens-headless-smoke", version: "2.1.0" });
+    try {
+      await client.connect(transport);
+      const { tools } = await client.listTools();
+      const names = tools.map((t) => t.name).sort();
+      expect(names).toEqual([
+        "audit_candidate",
+        "browser_inspect_item",
+        "browser_search_funnel",
+        "browser_status",
+        "browser_sync_account",
+        "compare_ledger",
+        "shopping_profile",
+        "solve_checkout_plan",
+      ]);
+      expect(names.some((n) => n.startsWith("app_"))).toBe(false);
+    } finally {
+      await client.close().catch(() => {});
+      fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    }
+  }, 15000);
 });
