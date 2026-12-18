@@ -142,3 +142,148 @@ export function allocateProportionally(totalCents: Cents, weights: readonly Cent
 
   return floors.map((v) => v * sign);
 }
+
+export type UnitDimension = "mass" | "volume" | "count";
+
+export interface UnitPriceInfo {
+  /** Integer cents per display basis (per 100g, per 100ml, or per 1 count unit). */
+  unitPriceCents: Cents;
+  /** Normalized basis unit label, e.g. "100g", "100ml", "片", "抽", "粒". */
+  basisUnit: string;
+  /** Dimension for comparing apples-to-apples ("mass" | "volume" | "count"). */
+  dimension: UnitDimension;
+  /** Normalized base unit ("g" | "ml" | count unit string). */
+  baseUnit: string;
+  /** Quantity converted to baseUnit (e.g. 1 kg -> 1000, 1 斤 -> 500). */
+  normalizedQuantity: number;
+  /** Formatted display string such as "¥5.00/100g", "¥2.00/100ml", "¥0.10/片". */
+  displayText: string;
+}
+
+/** Parses a positive finite number into an exact rational num/den using BigInt (zero float drift). */
+function toExactRational(value: number): { num: bigint; den: bigint } | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  let str = Number.isInteger(value) ? String(value) : value.toFixed(6);
+  if (str.includes(".")) {
+    str = str.replace(/0+$/, "").replace(/\.$/, "");
+  }
+  const match = str.match(/^(\d+)(?:\.(\d+))?$/);
+  if (!match) return null;
+  const whole = match[1] ?? "0";
+  const frac = match[2] ?? "";
+  const num = BigInt(whole + frac);
+  if (num <= 0n) return null;
+  const den = 10n ** BigInt(frac.length);
+  return { num, den };
+}
+
+/** Exact half-up division for non-negative BigInt numerator and positive BigInt denominator. */
+function divHalfUpBigInt(num: bigint, den: bigint): bigint {
+  return (num * 2n + den) / (den * 2n);
+}
+
+interface NormalizedUnitSpec {
+  dimension: UnitDimension;
+  baseUnit: string;
+  basisUnit: string;
+  /** Multiplier from input unit to baseUnit (e.g., kg->g is 1000n, 斤->g is 500n). */
+  toBaseFactor: bigint;
+  /** Display scale in baseUnit (e.g., 100n for 100g / 100ml, 1n for count units). */
+  displayScale: bigint;
+}
+
+function resolveUnitSpec(rawUnit: string): NormalizedUnitSpec | null {
+  const trimmed = rawUnit.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+
+  // Mass -> base g, display ¥/100g
+  if (lower === "g" || trimmed === "克") {
+    return { dimension: "mass", baseUnit: "g", basisUnit: "100g", toBaseFactor: 1n, displayScale: 100n };
+  }
+  if (lower === "kg" || trimmed === "千克" || trimmed === "公斤") {
+    return { dimension: "mass", baseUnit: "g", basisUnit: "100g", toBaseFactor: 1000n, displayScale: 100n };
+  }
+  if (trimmed === "斤") {
+    return { dimension: "mass", baseUnit: "g", basisUnit: "100g", toBaseFactor: 500n, displayScale: 100n };
+  }
+  if (trimmed === "两") {
+    return { dimension: "mass", baseUnit: "g", basisUnit: "100g", toBaseFactor: 50n, displayScale: 100n };
+  }
+
+  // Volume -> base ml, display ¥/100ml
+  if (lower === "ml" || trimmed === "毫升") {
+    return { dimension: "volume", baseUnit: "ml", basisUnit: "100ml", toBaseFactor: 1n, displayScale: 100n };
+  }
+  if (lower === "l" || trimmed === "升") {
+    return { dimension: "volume", baseUnit: "ml", basisUnit: "100ml", toBaseFactor: 1000n, displayScale: 100n };
+  }
+
+  // Count units (片/抽/粒/etc.) kept as-is, display ¥/<unit>
+  return {
+    dimension: "count",
+    baseUnit: trimmed,
+    basisUnit: trimmed,
+    toBaseFactor: 1n,
+    displayScale: 1n,
+  };
+}
+
+/**
+ * Deterministic BigInt half-up integer unit price calculator.
+ * Normalizes kg->g, 斤->500g, L->ml and keeps count units (片/抽/粒) as-is.
+ * Displays ¥/100g, ¥/100ml, or ¥/<countUnit>.
+ */
+export function computeUnitPrice(
+  netPriceCents: Cents,
+  unitQuantity?: number,
+  unit?: string,
+): UnitPriceInfo | undefined {
+  if (unitQuantity === undefined || unit === undefined) return undefined;
+  assertCents(netPriceCents, "netPriceCents");
+  if (netPriceCents < 0) return undefined;
+
+  const qty = toExactRational(unitQuantity);
+  if (!qty) return undefined;
+  const spec = resolveUnitSpec(unit);
+  if (!spec) return undefined;
+
+  // totalBase = (qty.num * toBaseFactor) / qty.den
+  // unitPriceCents = round_half_up(netPriceCents * displayScale / totalBase)
+  //                = round_half_up((netPriceCents * displayScale * qty.den) / (qty.num * toBaseFactor))
+  const numerator = BigInt(netPriceCents) * spec.displayScale * qty.den;
+  const denominator = qty.num * spec.toBaseFactor;
+  if (denominator <= 0n) return undefined;
+
+  const rounded = divHalfUpBigInt(numerator, denominator);
+  const unitPriceCents = Number(rounded);
+  if (!Number.isSafeInteger(unitPriceCents)) return undefined;
+
+  const normalizedQuantity = Number(qty.num * spec.toBaseFactor) / Number(qty.den);
+
+  return {
+    unitPriceCents,
+    basisUnit: spec.basisUnit,
+    dimension: spec.dimension,
+    baseUnit: spec.baseUnit,
+    normalizedQuantity,
+    displayText: `${formatYuan(unitPriceCents)}/${spec.basisUnit}`,
+  };
+}
+
+/** Computes wallet staleness info (default stale threshold: 120 minutes). */
+export function assessWalletFreshness(
+  syncedAt?: string,
+  now: Date = new Date(),
+  staleThresholdMinutes = 120,
+): { walletSyncedMinutesAgo: number | null; walletStale: boolean } {
+  if (!syncedAt) return { walletSyncedMinutesAgo: null, walletStale: true };
+  const parsed = Date.parse(syncedAt);
+  if (Number.isNaN(parsed)) return { walletSyncedMinutesAgo: null, walletStale: true };
+  const diffMs = Math.max(0, now.getTime() - parsed);
+  const minutes = Math.floor(diffMs / 60000);
+  return {
+    walletSyncedMinutesAgo: minutes,
+    walletStale: minutes > staleThresholdMinutes,
+  };
+}

@@ -1,13 +1,18 @@
-import { describe, expect, it } from "vitest";
+import type { Page } from "playwright-core";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertLocalCdpUrl,
+  assertPlatformUrl,
   assertSafeActionText,
   assertSafeNavigationUrl,
+  assertSafePostRedirectPage,
   detectRiskWall,
+  inspectItemViaCdp,
   parseJdSizeRoleText,
   parseJdVouchersFromText,
   parseVouchersFromText,
   SessionBudgetGuard,
+  ShoppingCdpClient,
   TtlCache,
 } from "@buylens/browser-cdp";
 
@@ -190,5 +195,195 @@ describe("Browser CDP Safety Red Lines & Voucher Parser", () => {
     expect(parsed?.pantsLengthCm).toBe(100);
     expect(parsed?.shoeSize).toBe("42");
     expect(parsed?.footLengthCm).toBe(26);
+  });
+
+  it("10. Platform allowlist permits Taobao/Tmall/JD/helper.jd.com/tmall.hk/jd.hk/yiyaojd.com and keeps checkout denylist", () => {
+    const allowedUrls = [
+      "https://taobao.com/",
+      "https://s.taobao.com/search?q=shirts",
+      "https://i.taobao.com/my_itaobao/coupon",
+      "https://cart.taobao.com/cart.htm",
+      "https://item.taobao.com/item.htm?id=123456",
+      "https://tmall.com/",
+      "https://detail.tmall.com/item.htm?id=123456",
+      "https://tmall.hk/",
+      "https://detail.tmall.hk/hk/item.htm?id=123456",
+      "https://jd.com/",
+      "https://item.jd.com/100012345678.html",
+      "https://search.jd.com/Search?keyword=desk&enc=utf-8",
+      "https://home.jd.com/",
+      "https://quan.jd.com/user_quan.action",
+      "https://helper.jd.com/IDPlus/pchtml/size-center.html",
+      "https://jd.hk/",
+      "https://item.jd.hk/100012345678.html",
+      "https://yiyaojd.com/",
+      "https://item.yiyaojd.com/100012345678.html",
+    ];
+    for (const url of allowedUrls) {
+      expect(() => assertPlatformUrl(url, { allowShorteners: false })).not.toThrow();
+      expect(() => assertPlatformUrl(url, { allowShorteners: true })).not.toThrow();
+    }
+
+    // Checkout / payment URLs on allowed platform domains remain strictly blocked
+    expect(() =>
+      assertPlatformUrl("https://buy.tmall.com/order/confirm_order.htm", {
+        allowShorteners: true,
+      }),
+    ).toThrow(/checkout\/payment/i);
+    expect(() =>
+      assertPlatformUrl("https://trade.jd.com/shopping/order/getOrderInfo.action", {
+        allowShorteners: false,
+      }),
+    ).toThrow(/checkout\/payment/i);
+    expect(() =>
+      assertPlatformUrl("https://pay.jd.com/pay/index", { allowShorteners: false }),
+    ).toThrow(/checkout\/payment/i);
+  });
+
+  it("11. Refuses off-platform blog/review/arbitrary/spoofed URLs and non-HTTP(S) schemes", () => {
+    const blockedUrls = [
+      "https://zhuanlan.zhihu.com/p/123456789",
+      "https://evil.example.com/item.htm?id=1",
+      "https://jd.com.evil.com/10001234.html",
+      "https://taobao.com.attacker.cn/item.htm?id=1",
+      "https://eviljd.com/10001234.html",
+      "https://not-tmall.com/item.htm?id=1",
+      "https://item.jd.com@evil.example.com/10001234.html",
+      "file:///C:/Users/15633/secrets.txt",
+      "javascript:alert(1)",
+      "ftp://item.jd.com/10001234.html",
+    ];
+    for (const url of blockedUrls) {
+      expect(() => assertPlatformUrl(url, { allowShorteners: true })).toThrow();
+      expect(() => assertPlatformUrl(url, { allowShorteners: false })).toThrow();
+    }
+  });
+
+  it("12. Allows platform shorteners only pre-navigation (allowShorteners: true) and refuses them post-redirect", () => {
+    const shorteners = [
+      "https://m.tb.cn/h.5abc123",
+      "https://3.cn/1-abcXYZ",
+      "https://u.jd.com/aBcDeF1",
+      "https://U.JD.COM/aBcDeF1",
+    ];
+    for (const url of shorteners) {
+      expect(() => assertPlatformUrl(url, { allowShorteners: true })).not.toThrow();
+      expect(() => assertPlatformUrl(url, { allowShorteners: false })).toThrow(/shortener/i);
+      expect(() => assertPlatformUrl(url)).toThrow(/shortener/i);
+    }
+
+    // Trailing-dot FQDN variant of u.jd.com is still treated as shortener and blocked post-redirect
+    expect(() =>
+      assertPlatformUrl("https://u.jd.com./aBcDeF1", { allowShorteners: false }),
+    ).toThrow(/shortener/i);
+
+    // Checkout denylist still applies even when shorteners are allowed
+    expect(() =>
+      assertPlatformUrl("https://u.jd.com/confirm_order", { allowShorteners: true }),
+    ).toThrow(/checkout\/payment/i);
+  });
+
+  it("13. Post-redirect guard aborts tab to about:blank and throws when shortener redirects off-platform or to checkout", async () => {
+    const createMockPage = (redirectUrlOnGoto: string, lateRedirectUrl?: string) => {
+      let currentUrl = "about:blank";
+      const gotoCalls: string[] = [];
+      const mockPage = {
+        url: () => currentUrl,
+        goto: vi.fn(async (target: string) => {
+          gotoCalls.push(target);
+          currentUrl = target === "about:blank" ? "about:blank" : redirectUrlOnGoto;
+          return null;
+        }),
+        waitForSelector: vi.fn(async () => null),
+        waitForTimeout: vi.fn(async () => {
+          if (lateRedirectUrl) currentUrl = lateRedirectUrl;
+        }),
+        title: vi.fn(async () => "商品详情"),
+        evaluate: vi.fn(async () => "正常商品内容"),
+      };
+      return { page: mockPage as unknown as Page, gotoCalls, getUrl: () => currentUrl };
+    };
+
+    const client = new ShoppingCdpClient("http://127.0.0.1:9333");
+
+    // Case A: HTTP redirect from shortener lands off-platform -> aborted immediately to about:blank
+    const offPlatform = createMockPage("https://evil.example.com/phishing");
+    await expect(
+      client.safeNavigateAndCheck(offPlatform.page, "https://3.cn/1-evil", {
+        settleMs: 0,
+        fastMode: true,
+      }),
+    ).rejects.toThrow(/post-redirect|off-platform/i);
+    expect(offPlatform.gotoCalls).toEqual(["https://3.cn/1-evil", "about:blank"]);
+    expect(offPlatform.getUrl()).toBe("about:blank");
+
+    // Case B: Shortener stays on shortener without resolving -> rejected post-settle & aborted to about:blank
+    const stuckShortener = createMockPage("https://u.jd.com/still-short");
+    await expect(
+      client.safeNavigateAndCheck(stuckShortener.page, "https://u.jd.com/still-short", {
+        settleMs: 0,
+        fastMode: true,
+      }),
+    ).rejects.toThrow(/post-redirect|shortener/i);
+    expect(stuckShortener.gotoCalls).toEqual(["https://u.jd.com/still-short", "about:blank"]);
+    expect(stuckShortener.getUrl()).toBe("about:blank");
+
+    // Case C: Shortener JS-redirects during settle to blocked checkout URL -> aborted to about:blank
+    const checkoutRedirect = createMockPage(
+      "https://m.tb.cn/h.5js",
+      "https://buy.tmall.com/order/confirm_order.htm",
+    );
+    await expect(
+      client.safeNavigateAndCheck(checkoutRedirect.page, "https://m.tb.cn/h.5js", {
+        settleMs: 0,
+        fastMode: true,
+      }),
+    ).rejects.toThrow(/post-redirect|checkout\/payment/i);
+    expect(checkoutRedirect.gotoCalls).toEqual(["https://m.tb.cn/h.5js", "about:blank"]);
+    expect(checkoutRedirect.getUrl()).toBe("about:blank");
+
+    // Case D: Shortener redirects cleanly to canonical Tmall PDP -> passes without aborting
+    const legitRedirect = createMockPage(
+      "https://m.tb.cn/h.5ok",
+      "https://detail.tmall.com/item.htm?id=999888",
+    );
+    const risk = await client.safeNavigateAndCheck(legitRedirect.page, "https://m.tb.cn/h.5ok", {
+      settleMs: 0,
+      fastMode: true,
+    });
+    expect(risk.blocked).toBe(false);
+    expect(legitRedirect.gotoCalls).toEqual(["https://m.tb.cn/h.5ok"]);
+    expect(legitRedirect.getUrl()).toBe("https://detail.tmall.com/item.htm?id=999888");
+  });
+
+  it("14. inspectItemViaCdp refuses off-platform URL before touching CDP/budget and aborts off-platform redirects", async () => {
+    const budget = new SessionBudgetGuard(5, 4);
+    const withBrowserContext = vi.fn();
+    const fakeClient = {
+      budget,
+      withBrowserContext,
+    } as unknown as ShoppingCdpClient;
+
+    // Pre-navigation refusal: neither consumes detail-page budget nor touches browser context
+    await expect(
+      inspectItemViaCdp(fakeClient, {
+        url: "https://zhuanlan.zhihu.com/p/999",
+        evidenceRootDir: "data/evidence",
+      }),
+    ).rejects.toThrow(/off-platform/i);
+    expect(budget.snapshot().detailPagesOpened).toBe(0);
+    expect(withBrowserContext).not.toHaveBeenCalled();
+
+    // Direct assertSafePostRedirectPage check when about:blank navigation itself rejects (still throws security error)
+    const failingAbortPage = {
+      url: () => "https://evil.example.com/x",
+      goto: vi.fn(async () => {
+        throw new Error("tab already closed");
+      }),
+    };
+    await expect(
+      assertSafePostRedirectPage(failingAbortPage, { allowShorteners: false }),
+    ).rejects.toThrow(/post-redirect|off-platform/i);
+    expect(failingAbortPage.goto).toHaveBeenCalledWith("about:blank");
   });
 });

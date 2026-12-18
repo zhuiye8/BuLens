@@ -1,12 +1,31 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import {
+  isAllowedProfileUnsetPath,
+  ProfilePatchSchema,
   ShoppingProfileSchema,
+  type CategoryConstraintPatch,
   type ImportedBodyProfile,
+  type MemberRelation,
+  type ProfileDiffEntry,
+  type ProfilePatch,
   type ShoppingProfile,
 } from "./types.js";
 
+/** Neutral all-category L1 profile seed used on fresh installs (no apparel persona or fake measurements). */
+export function createDefaultProfile(): ShoppingProfile {
+  return ShoppingProfileSchema.parse({
+    id: "me",
+    displayName: "我自己",
+    relation: "self",
+    demographics: {},
+    categoryRules: {},
+  });
+}
+
+/** Legacy Clean Fit persona fixture kept exported for golden tests and benchmarks. */
 export function createDefaultCleanFitProfile(): ShoppingProfile {
   return ShoppingProfileSchema.parse({
     id: "me",
@@ -116,9 +135,256 @@ export function sortObjectKeys<T>(value: T): T {
   return value;
 }
 
-export function loadProfile(profilePath: string): ShoppingProfile {
+/** Serializes a validated profile to canonical key-sorted YAML. */
+export function serializeProfileYaml(profile: ShoppingProfile): string {
+  const validated = ShoppingProfileSchema.parse(profile);
+  const sorted = sortObjectKeys(validated);
+  return YAML.stringify(sorted, { lineWidth: 120 });
+}
+
+/** Computes a deterministic SHA-256 hash over the canonical sorted YAML representation of a profile. */
+export function computeProfileHash(profile: ShoppingProfile): string {
+  const yamlText = serializeProfileYaml(profile);
+  return crypto.createHash("sha256").update(yamlText, "utf-8").digest("hex");
+}
+
+/** Opt-in headless env override allowing direct model-side L1 profile writes (default false: strict proposal flow). */
+export function isDirectProfileWriteAllowed(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.CURATO_ALLOW_DIRECT_PROFILE_WRITES === "1";
+}
+
+const MISSION_DISTILL_ALLOWED_TOP_KEYS = new Set<string>([
+  "principles",
+  "trustedBrands",
+  "globalRules",
+  "categoryRules",
+]);
+
+export type DistillValidationResult =
+  | { ok: true }
+  | { ok: false; rejectedPaths: string[]; reason: string };
+
+/**
+ * Enforces the mission distillation whitelist: when `source === "mission"`, only
+ * `principles`, `trustedBrands`, `globalRules`, and `categoryRules` may be patched or unset
+ * (never `demographics`, `style`, `laundry`, `notes`, `displayName`, etc.).
+ */
+export function validateDistillPatch(
+  patch: ProfilePatch,
+  unset: readonly string[] = [],
+): DistillValidationResult {
+  const rejectedPaths: string[] = [];
+
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined && !MISSION_DISTILL_ALLOWED_TOP_KEYS.has(key)) {
+      rejectedPaths.push(key);
+    }
+  }
+
+  for (const rawPath of unset) {
+    const trimmed = rawPath.trim();
+    const rootKey = trimmed.split(".")[0] ?? "";
+    if (!MISSION_DISTILL_ALLOWED_TOP_KEYS.has(rootKey)) {
+      rejectedPaths.push(`unset:${trimmed}`);
+    }
+  }
+
+  if (rejectedPaths.length > 0) {
+    return {
+      ok: false,
+      rejectedPaths,
+      reason: `Mission distillation only allows [principles, trustedBrands, globalRules, categoryRules]; rejected: ${rejectedPaths.join(", ")}`,
+    };
+  }
+  return { ok: true };
+}
+
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === "object" && !Array.isArray(val);
+}
+
+function mergeDefinedShallow<T extends Record<string, unknown>>(
+  base: T | undefined,
+  patch: Partial<T>,
+): T {
+  const out: Record<string, unknown> = base ? { ...base } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    if (v !== undefined) {
+      out[k] = Array.isArray(v) ? [...v] : isPlainObject(v) ? { ...v } : v;
+    }
+  }
+  return out as T;
+}
+
+function mergeCategoryConstraintPatch(
+  existing: Record<string, unknown> | undefined,
+  patch: CategoryConstraintPatch,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = existing ? { ...existing } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (FORBIDDEN_KEYS.has(k) || v === undefined) continue;
+    if (k === "numericRanges" && isPlainObject(v)) {
+      const prevRanges = isPlainObject(out.numericRanges)
+        ? { ...(out.numericRanges as Record<string, unknown>) }
+        : {};
+      for (const [metric, bounds] of Object.entries(v)) {
+        if (FORBIDDEN_KEYS.has(metric) || bounds === undefined) continue;
+        prevRanges[metric] = isPlainObject(bounds) ? { ...bounds } : bounds;
+      }
+      out.numericRanges = prevRanges;
+    } else if (Array.isArray(v)) {
+      out[k] = [...v];
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function deleteByDottedPath(target: Record<string, unknown>, dottedPath: string): void {
+  const parts = dottedPath.split(".");
+  if (parts.length === 1) {
+    delete target[parts[0]!];
+    return;
+  }
+  let cursor: Record<string, unknown> = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const seg = parts[i]!;
+    const next = cursor[seg];
+    if (!isPlainObject(next)) return;
+    cursor = next;
+  }
+  delete cursor[parts[parts.length - 1]!];
+}
+
+function collectDiff(
+  before: unknown,
+  after: unknown,
+  prefix: string,
+  out: ProfileDiffEntry[],
+): void {
+  if (before === undefined && after === undefined) return;
+
+  if (before !== undefined && after === undefined) {
+    out.push({ path: prefix, op: "unset", before });
+    return;
+  }
+
+  if (before === undefined && after !== undefined) {
+    if (isPlainObject(after) && Object.keys(after).length > 0) {
+      for (const key of Object.keys(after).sort((a, b) => a.localeCompare(b))) {
+        const nextPath = prefix ? `${prefix}.${key}` : key;
+        collectDiff(undefined, after[key], nextPath, out);
+      }
+    } else {
+      out.push({ path: prefix, op: "add", after });
+    }
+    return;
+  }
+
+  if (isPlainObject(before) && isPlainObject(after)) {
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    for (const key of [...keys].sort((a, b) => a.localeCompare(b))) {
+      const nextPath = prefix ? `${prefix}.${key}` : key;
+      collectDiff(before[key], after[key], nextPath, out);
+    }
+    return;
+  }
+
+  if (JSON.stringify(before) !== JSON.stringify(after)) {
+    out.push({ path: prefix, op: "update", before, after });
+  }
+}
+
+/**
+ * Applies a partial patch + whitelisted `unset` paths onto an existing profile.
+ * Merge rule: objects merge recursively; arrays and scalars replace; omitted fields stay untouched.
+ */
+export function applyProfilePatch(
+  existing: ShoppingProfile,
+  patch: ProfilePatch,
+  unset: readonly string[] = [],
+): { profile: ShoppingProfile; diff: ProfileDiffEntry[] } {
+  const validPatch = ProfilePatchSchema.parse(patch);
+
+  for (const rawPath of unset) {
+    if (!isAllowedProfileUnsetPath(rawPath)) {
+      throw new Error(`UNSET_PATH_NOT_ALLOWED: Path "${rawPath}" is not in the profile unset whitelist`);
+    }
+  }
+
+  const normalizedBefore = sortObjectKeys(ShoppingProfileSchema.parse(existing));
+  const draft = JSON.parse(JSON.stringify(normalizedBefore)) as Record<string, unknown>;
+
+  if (validPatch.displayName !== undefined) draft.displayName = validPatch.displayName;
+  if (validPatch.relation !== undefined) draft.relation = validPatch.relation;
+  if (validPatch.notes !== undefined) draft.notes = validPatch.notes;
+  if (validPatch.principles !== undefined) draft.principles = [...validPatch.principles];
+  if (validPatch.trustedBrands !== undefined) draft.trustedBrands = [...validPatch.trustedBrands];
+  if (validPatch.preferredChannels !== undefined) {
+    draft.preferredChannels = [...validPatch.preferredChannels];
+  }
+
+  if (validPatch.demographics !== undefined) {
+    draft.demographics = mergeDefinedShallow(
+      draft.demographics as Record<string, unknown> | undefined,
+      validPatch.demographics as Record<string, unknown>,
+    );
+  }
+  if (validPatch.style !== undefined) {
+    draft.style = mergeDefinedShallow(
+      draft.style as Record<string, unknown> | undefined,
+      validPatch.style as Record<string, unknown>,
+    );
+  }
+  if (validPatch.laundry !== undefined) {
+    draft.laundry = mergeDefinedShallow(
+      draft.laundry as Record<string, unknown> | undefined,
+      validPatch.laundry as Record<string, unknown>,
+    );
+  }
+  if (validPatch.globalRules !== undefined) {
+    draft.globalRules = mergeDefinedShallow(
+      draft.globalRules as Record<string, unknown> | undefined,
+      validPatch.globalRules as Record<string, unknown>,
+    );
+  }
+  if (validPatch.categoryRules !== undefined) {
+    const prevRules = isPlainObject(draft.categoryRules)
+      ? { ...(draft.categoryRules as Record<string, unknown>) }
+      : {};
+    for (const [catKey, catPatch] of Object.entries(validPatch.categoryRules)) {
+      if (FORBIDDEN_KEYS.has(catKey) || catPatch === undefined) continue;
+      prevRules[catKey] = mergeCategoryConstraintPatch(
+        isPlainObject(prevRules[catKey]) ? (prevRules[catKey] as Record<string, unknown>) : undefined,
+        catPatch,
+      );
+    }
+    draft.categoryRules = prevRules;
+  }
+
+  for (const rawPath of unset) {
+    deleteByDottedPath(draft, rawPath.trim());
+  }
+
+  const normalizedAfter = sortObjectKeys(ShoppingProfileSchema.parse(draft));
+  const diff: ProfileDiffEntry[] = [];
+  collectDiff(normalizedBefore, normalizedAfter, "", diff);
+
+  return { profile: normalizedAfter, diff };
+}
+
+export function loadProfile(
+  profilePath: string,
+  seed: () => ShoppingProfile = createDefaultProfile,
+): ShoppingProfile {
   if (!fs.existsSync(profilePath)) {
-    const def = createDefaultCleanFitProfile();
+    const def = seed();
     saveProfileAtomic(profilePath, def);
     return def;
   }
@@ -151,15 +417,21 @@ export function sanitizeProfileId(raw: string): string {
   return cleaned || `member_${Date.now()}`;
 }
 
+export interface ProfileStoreOptions {
+  seed?: () => ShoppingProfile;
+}
+
 export class ProfileStore {
   private readonly profilesDir: string;
   private readonly legacyMePath: string;
   private readonly activeMetaPath: string;
+  private readonly seed: () => ShoppingProfile;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options: ProfileStoreOptions = {}) {
     this.profilesDir = path.join(dataDir, "profiles");
     this.legacyMePath = path.join(dataDir, "profile.yaml");
     this.activeMetaPath = path.join(this.profilesDir, "_active.json");
+    this.seed = options.seed ?? createDefaultProfile;
     this.ensureBootstrapped();
   }
 
@@ -168,10 +440,10 @@ export class ProfileStore {
     const meFile = this.fileFor("me");
     if (!fs.existsSync(meFile)) {
       if (fs.existsSync(this.legacyMePath)) {
-        const loaded = loadProfile(this.legacyMePath);
+        const loaded = loadProfile(this.legacyMePath, this.seed);
         saveProfileAtomic(meFile, { ...loaded, id: "me" });
       } else {
-        const def = createDefaultCleanFitProfile();
+        const def = this.seed();
         saveProfileAtomic(meFile, def);
         saveProfileAtomic(this.legacyMePath, def);
       }
@@ -207,7 +479,7 @@ export class ProfileStore {
     const tmp = `${this.activeMetaPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmp, JSON.stringify({ activeId: safeId }, null, 2), "utf-8");
     fs.renameSync(tmp, this.activeMetaPath);
-    return loadProfile(target);
+    return loadProfile(target, this.seed);
   }
 
   listProfiles(): { activeProfileId: string; profiles: ShoppingProfile[] } {
@@ -220,7 +492,7 @@ export class ProfileStore {
     const profiles: ShoppingProfile[] = [];
     for (const f of files) {
       try {
-        profiles.push(loadProfile(path.join(this.profilesDir, f)));
+        profiles.push(loadProfile(path.join(this.profilesDir, f), this.seed));
       } catch {
         // skip malformed external files safely
       }
@@ -234,17 +506,32 @@ export class ProfileStore {
     return { activeProfileId: this.getActiveProfileId(), profiles };
   }
 
+  listProfileSummaries(): {
+    activeProfileId: string;
+    members: Array<{ id: string; displayName: string; relation: MemberRelation }>;
+  } {
+    const { activeProfileId, profiles } = this.listProfiles();
+    return {
+      activeProfileId,
+      members: profiles.map((p) => ({
+        id: p.id,
+        displayName: p.displayName,
+        relation: p.relation,
+      })),
+    };
+  }
+
   getProfile(id?: string): ShoppingProfile {
     const targetId = id ? sanitizeProfileId(id) : this.getActiveProfileId();
     const file = this.fileFor(targetId);
     if (!fs.existsSync(file)) {
       if (targetId === "me") {
         this.ensureBootstrapped();
-        return loadProfile(file);
+        return loadProfile(file, this.seed);
       }
       throw new Error(`Profile "${targetId}" not found`);
     }
-    return loadProfile(file);
+    return loadProfile(file, this.seed);
   }
 
   saveProfile(profile: ShoppingProfile): ShoppingProfile {
@@ -258,6 +545,49 @@ export class ProfileStore {
       saveProfileAtomic(this.legacyMePath, saved);
     }
     return saved;
+  }
+
+  /** Creates a new minimal member profile (without fake body measurements) and optionally applies a patch. */
+  createProfile(params: {
+    id?: string;
+    displayName: string;
+    relation?: MemberRelation;
+    patch?: ProfilePatch;
+  }): ShoppingProfile {
+    const safeId = sanitizeProfileId(params.id || params.displayName);
+    if (fs.existsSync(this.fileFor(safeId))) {
+      throw new Error(`Profile "${safeId}" already exists`);
+    }
+    let base = ShoppingProfileSchema.parse({
+      id: safeId,
+      displayName: params.displayName.trim(),
+      relation: params.relation ?? "family",
+      demographics: {},
+      categoryRules: {},
+    });
+    if (params.patch) {
+      base = applyProfilePatch(base, params.patch).profile;
+    }
+    return this.saveProfile(base);
+  }
+
+  /** Loads an existing profile, merges patch + unset safely, and saves atomically. */
+  patchProfile(
+    id: string,
+    patch: ProfilePatch,
+    unset: readonly string[] = [],
+  ): {
+    profile: ShoppingProfile;
+    diff: ProfileDiffEntry[];
+    beforeHash: string;
+    afterHash: string;
+  } {
+    const existing = this.getProfile(id);
+    const beforeHash = computeProfileHash(existing);
+    const { profile: patched, diff } = applyProfilePatch(existing, patch, unset);
+    const saved = this.saveProfile(patched);
+    const afterHash = computeProfileHash(saved);
+    return { profile: saved, diff, beforeHash, afterHash };
   }
 
   deleteProfile(id: string): boolean {
@@ -276,15 +606,17 @@ export class ProfileStore {
 
   /**
    * Non-destructively merges body measurements imported from JD Size Center into existing profiles
-   * (or creates new family/friend profiles) without overwriting hand-crafted style or category rules.
+   * (or creates new minimal family/friend profiles without fake 168/60 fallbacks).
    */
   mergeImportedProfiles(imported: ImportedBodyProfile[]): {
     updatedIds: string[];
     createdIds: string[];
+    diffs: Record<string, ProfileDiffEntry[]>;
   } {
     const { profiles } = this.listProfiles();
     const updatedIds: string[] = [];
     const createdIds: string[] = [];
+    const diffs: Record<string, ProfileDiffEntry[]> = {};
 
     for (const imp of imported) {
       const isSelf = /^(自己|我自己|本人|me)$/i.test(imp.name.trim());
@@ -296,62 +628,48 @@ export class ProfileStore {
               p.id === sanitizeProfileId(imp.name),
           );
 
+      const importedDemo: Record<string, unknown> = {};
+      if (imp.gender !== undefined) importedDemo.gender = imp.gender;
+      if (imp.heightCm !== undefined) importedDemo.heightCm = imp.heightCm;
+      if (imp.weightKg !== undefined) importedDemo.weightKg = imp.weightKg;
+      if (imp.shoulderCm !== undefined) importedDemo.shoulderCm = imp.shoulderCm;
+      if (imp.chestCm !== undefined) importedDemo.chestCm = imp.chestCm;
+      if (imp.waistCm !== undefined) importedDemo.waistCm = imp.waistCm;
+      if (imp.hipCm !== undefined) importedDemo.hipCm = imp.hipCm;
+      if (imp.pantsLengthCm !== undefined) importedDemo.pantsLengthCm = imp.pantsLengthCm;
+      if (imp.shoeSize !== undefined) importedDemo.shoeSize = imp.shoeSize;
+      if (imp.footLengthCm !== undefined) importedDemo.footLengthCm = imp.footLengthCm;
+
       if (existing) {
-        const merged: ShoppingProfile = {
-          ...existing,
-          demographics: {
-            ...existing.demographics,
-            gender: imp.gender ?? existing.demographics.gender,
-            heightCm: imp.heightCm ?? existing.demographics.heightCm,
-            weightKg: imp.weightKg ?? existing.demographics.weightKg,
-            shoulderCm: imp.shoulderCm ?? existing.demographics.shoulderCm,
-            chestCm: imp.chestCm ?? existing.demographics.chestCm,
-            waistCm: imp.waistCm ?? existing.demographics.waistCm,
-            hipCm: imp.hipCm ?? existing.demographics.hipCm,
-            pantsLengthCm: imp.pantsLengthCm ?? existing.demographics.pantsLengthCm,
-            shoeSize: imp.shoeSize ?? existing.demographics.shoeSize,
-            footLengthCm: imp.footLengthCm ?? existing.demographics.footLengthCm,
-          },
-        };
+        const { profile: merged, diff } = applyProfilePatch(existing, {
+          demographics: importedDemo as ProfilePatch["demographics"],
+        });
         this.saveProfile(merged);
         updatedIds.push(merged.id);
+        diffs[merged.id] = diff;
       } else {
         const newId = sanitizeProfileId(imp.name);
         const created = ShoppingProfileSchema.parse({
           id: newId,
           displayName: imp.name.trim(),
           relation: "family",
-          demographics: {
-            gender: imp.gender,
-            heightCm: imp.heightCm ?? 168,
-            weightKg: imp.weightKg ?? 60,
-            shoulderCm: imp.shoulderCm,
-            chestCm: imp.chestCm,
-            waistCm: imp.waistCm,
-            hipCm: imp.hipCm,
-            pantsLengthCm: imp.pantsLengthCm,
-            shoeSize: imp.shoeSize,
-            footLengthCm: imp.footLengthCm,
-            bodyType: "从京东尺码中心导入，可在面板补充体型特征",
-          },
-          style: {
-            targetVibe: "待补充风格偏好",
-            existingWardrobe: [],
-            preferredColors: [],
-            avoidStyleTags: [],
-          },
-          laundry: {
-            machineWashOnly: true,
-            usesDryer: false,
-          },
+          demographics: importedDemo,
           categoryRules: {},
           notes: `已从 ${imp.source.toUpperCase()} 尺码中心导入`,
         });
         this.saveProfile(created);
         createdIds.push(created.id);
+        diffs[created.id] = [
+          { path: "displayName", op: "add", after: created.displayName },
+          ...Object.entries(importedDemo).map(([k, v]) => ({
+            path: `demographics.${k}`,
+            op: "add" as const,
+            after: v,
+          })),
+        ];
       }
     }
 
-    return { updatedIds, createdIds };
+    return { updatedIds, createdIds, diffs };
   }
 }

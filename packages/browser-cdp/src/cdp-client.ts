@@ -1,7 +1,9 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import {
   assertLocalCdpUrl,
+  assertPlatformUrl,
   assertSafeNavigationUrl,
+  assertSafePostRedirectPage,
   AsyncMutex,
   detectRiskWall,
   humanDelay,
@@ -37,7 +39,7 @@ export interface NavigateOptions {
 export function guessPlatformFromUrl(url: string): "taobao" | "tmall" | "jd" | "other" {
   if (/tmall\.com|tmall\.hk/i.test(url)) return "tmall";
   if (/taobao\.com/i.test(url)) return "taobao";
-  if (/jd\.com/i.test(url)) return "jd";
+  if (/jd\.com|jd\.hk|yiyaojd\.com/i.test(url)) return "jd";
   return "other";
 }
 
@@ -196,6 +198,7 @@ export class ShoppingCdpClient {
     waitOrOpts: number | NavigateOptions = {},
   ): Promise<RiskWallDetection> {
     assertSafeNavigationUrl(url);
+    assertPlatformUrl(url, { allowShorteners: true });
     const opts: NavigateOptions =
       typeof waitOrOpts === "number" ? { settleMs: waitOrOpts } : waitOrOpts;
     const fastMode = opts.fastMode ?? true;
@@ -207,6 +210,8 @@ export class ShoppingCdpClient {
     }
 
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 22000 });
+    // Immediately abort HTTP-level off-platform or checkout redirects before waiting to settle.
+    await assertSafePostRedirectPage(page, { allowShorteners: true });
 
     if (opts.readySelector) {
       await page
@@ -220,7 +225,10 @@ export class ShoppingCdpClient {
       await page.waitForTimeout(opts.settleMs ?? (fastMode ? 700 : 1500));
     }
 
-    const currentUrl = page.url();
+    // Strict post-redirect check: shorteners are NOT allowed as final destinations.
+    const currentUrl = await assertSafePostRedirectPage(page, {
+      allowShorteners: false,
+    });
     const title = await page.title().catch(() => "");
     const bodySnippet = await page
       .evaluate(() => (document.body?.innerText || "").slice(0, 2500))

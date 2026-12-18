@@ -2,9 +2,10 @@
  * Hard code-level safety guardrails for BuyLens v2 Browser CDP control:
  *  1. Localhost-only CDP endpoint (never connect to remote/non-loopback hosts).
  *  2. Zero-checkout / zero-payment URL & action denylist.
- *  3. Risk-wall & login/CAPTCHA detector (auto-pause -> NEED_HUMAN, never bypass).
- *  4. Per-session hard step/page budget circuit breaker (prevents runaway quota burn).
- *  5. Single-connection async mutex (prevents concurrent CDP deadlocks).
+ *  3. Strict platform domain allowlist + post-redirect verification (Shopping Chrome never browses open web).
+ *  4. Risk-wall & login/CAPTCHA detector (auto-pause -> NEED_HUMAN, never bypass).
+ *  5. Per-session hard step/page budget circuit breaker (prevents runaway quota burn).
+ *  6. Single-connection async mutex (prevents concurrent CDP deadlocks).
  */
 
 export const HARD_MAX_DETAIL_PAGES = 8;
@@ -46,6 +47,17 @@ export function assertLocalCdpUrl(cdpUrl: string): string {
   return cdpUrl;
 }
 
+const PLATFORM_ALLOWED_BASE_DOMAINS = [
+  "taobao.com",
+  "tmall.com",
+  "tmall.hk",
+  "jd.com",
+  "jd.hk",
+  "yiyaojd.com",
+] as const;
+
+const PLATFORM_SHORTENER_HOSTS = new Set(["m.tb.cn", "3.cn", "u.jd.com"]);
+
 export function assertSafeNavigationUrl(url: string): void {
   const parsed = new URL(url);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -57,6 +69,87 @@ export function assertSafeNavigationUrl(url: string): void {
         `Security red line: navigation to checkout/payment URL is strictly blocked (${url})`,
       );
     }
+  }
+}
+
+export interface AssertPlatformUrlOptions {
+  allowShorteners?: boolean;
+}
+
+/**
+ * Enforces that Shopping Chrome (which holds logged-in platform cookies) only
+ * navigates to allowlisted Taobao/Tmall/JD hosts — never arbitrary open-web URLs.
+ *
+ * - Always enforces http:/https: and checkout/payment denylist checks first.
+ * - `allowShorteners: true` (pre-navigation only) permits platform share shorteners
+ *   (`m.tb.cn`, `3.cn`, `u.jd.com`).
+ * - `allowShorteners: false` (default / post-redirect check) rejects shorteners
+ *   (including `u.jd.com`) so only canonical platform destinations pass.
+ */
+export function assertPlatformUrl(
+  rawUrl: string,
+  options?: AssertPlatformUrlOptions,
+): void {
+  assertSafeNavigationUrl(rawUrl);
+
+  const parsed = new URL(rawUrl);
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const allowShorteners = options?.allowShorteners === true;
+
+  if (PLATFORM_SHORTENER_HOSTS.has(host)) {
+    if (allowShorteners) {
+      return;
+    }
+    throw new Error(
+      `Security red line: platform shortener host "${host}" is not allowed as final destination (${rawUrl})`,
+    );
+  }
+
+  if (host.endsWith(".u.jd.com")) {
+    throw new Error(
+      `Security red line: navigation to off-platform URL is strictly blocked (${rawUrl})`,
+    );
+  }
+
+  const allowed = PLATFORM_ALLOWED_BASE_DOMAINS.some(
+    (base) => host === base || host.endsWith(`.${base}`),
+  );
+  if (!allowed) {
+    throw new Error(
+      `Security red line: navigation to off-platform URL is strictly blocked (${rawUrl})`,
+    );
+  }
+}
+
+export interface NavigablePageLike {
+  url(): string;
+  goto(url: string, options?: Record<string, unknown>): Promise<unknown>;
+}
+
+/**
+ * Verifies the live page URL after navigation/redirects. If the destination is
+ * off-platform, a blocked checkout/payment URL, or an unresolved shortener (when
+ * `allowShorteners` is false), immediately aborts the tab to `about:blank` and throws.
+ */
+export async function assertSafePostRedirectPage(
+  page: NavigablePageLike,
+  options?: AssertPlatformUrlOptions,
+): Promise<string> {
+  const finalUrl = page.url();
+  try {
+    assertSafeNavigationUrl(finalUrl);
+    assertPlatformUrl(finalUrl, { allowShorteners: options?.allowShorteners ?? false });
+    return finalUrl;
+  } catch (err) {
+    try {
+      await page.goto("about:blank");
+    } catch {
+      // Best-effort abort to blank page before rethrowing security error
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Security red line: post-redirect URL blocked (${finalUrl}) — aborted to about:blank. ${detail}`,
+    );
   }
 }
 

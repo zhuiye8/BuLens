@@ -15,7 +15,12 @@ import {
 } from "@buylens/core";
 import type { ShoppingCdpClient } from "./cdp-client.js";
 import { TtlCache } from "./cache.js";
-import { detectRiskWall } from "./safety.js";
+import {
+  assertPlatformUrl,
+  assertSafeNavigationUrl,
+  assertSafePostRedirectPage,
+  detectRiskWall,
+} from "./safety.js";
 
 const syncCache = new TtlCache<SyncAccountResult>(180_000, 8);
 const searchCache = new TtlCache<SearchFunnelResult>(300_000, 32);
@@ -984,10 +989,20 @@ export interface InspectItemParams {
   fastMode?: boolean;
 }
 
+function inferPlatformFromUrl(url: string): Platform {
+  if (/tmall\.(?:com|hk)/i.test(url)) return "tmall";
+  if (/taobao\.com/i.test(url)) return "taobao";
+  if (/jd\.com|jd\.hk|yiyaojd\.com/i.test(url)) return "jd";
+  return "other";
+}
+
 export async function inspectItemViaCdp(
   client: ShoppingCdpClient,
   params: InspectItemParams,
 ): Promise<InspectItemResult> {
+  assertSafeNavigationUrl(params.url);
+  assertPlatformUrl(params.url, { allowShorteners: true });
+
   const startedAt = Date.now();
   const cacheKey = `${params.url}|shot=${params.captureScreenshot !== false}`;
   if (!params.forceRefresh) {
@@ -1004,27 +1019,30 @@ export async function inspectItemViaCdp(
   client.budget.consumeDetailPage();
   const fastMode = params.fastMode ?? true;
 
-  const platform: Platform = /tmall\./i.test(params.url)
-    ? "tmall"
-    : /taobao\./i.test(params.url)
-      ? "taobao"
-      : /jd\.com/i.test(params.url)
-        ? "jd"
-        : "other";
+  const initialPlatform = inferPlatformFromUrl(params.url);
 
   const result = await client.withBrowserContext(async (context) => {
     const page = await client.openWorkingPage(context, true);
     try {
       const readySelector =
-        platform === "jd"
+        initialPlatform === "jd"
           ? ".p-price, .sku-name"
-          : '[class*="highlightPrice"], h1';
+          : initialPlatform === "other"
+            ? '.p-price, .sku-name, [class*="highlightPrice"], h1'
+            : '[class*="highlightPrice"], h1';
       const risk = await client.safeNavigateAndCheck(page, params.url, {
         readySelector,
         readyTimeoutMs: 4200,
         settleMs: fastMode ? 200 : 700,
         fastMode,
       });
+      // Defense-in-depth post-redirect check (also resolves final platform after shortener redirect).
+      const finalUrl = await assertSafePostRedirectPage(page, {
+        allowShorteners: false,
+      });
+      const finalPlatform = inferPlatformFromUrl(finalUrl);
+      const platform: Platform =
+        finalPlatform !== "other" ? finalPlatform : initialPlatform;
       if (risk.blocked) {
         return {
           status: "NEED_HUMAN" as const,
@@ -1047,9 +1065,12 @@ export async function inspectItemViaCdp(
         await client.humanScroll(page, 4, false);
       }
 
+      const postScrollUrl = await assertSafePostRedirectPage(page, {
+        allowShorteners: false,
+      });
       const postScrollText = await capturePageText(page);
       const postRisk = detectRiskWall(
-        page.url(),
+        postScrollUrl,
         await page.title().catch(() => ""),
         postScrollText.slice(0, 1500),
       );

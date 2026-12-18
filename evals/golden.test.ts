@@ -1230,7 +1230,7 @@ describe("Golden Anchor Suite — 4. Deterministic Profile & SQLite Compare Ledg
   it("28. Multi-member ProfileStore supports family/friend CRUD, active switching, and non-destructive JD size import", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "buylens-profiles-"));
     try {
-      const store = new ProfileStore(tmpDir);
+      const store = new ProfileStore(tmpDir, { seed: createDefaultCleanFitProfile });
       expect(store.getActiveProfileId()).toBe("me");
       expect(store.listProfiles().profiles).toHaveLength(1);
 
@@ -1259,7 +1259,7 @@ describe("Golden Anchor Suite — 4. Deterministic Profile & SQLite Compare Ledg
 
       const me = store.getProfile("me");
       expect(me.demographics.waistCm).toBe(84);
-      expect(me.style.targetVibe).toContain("Clean Fit"); // preserved!
+      expect(me.style?.targetVibe).toContain("Clean Fit"); // preserved!
       expect(me.categoryRules["insole"]).toBeDefined(); // preserved!
 
       const mom = store.setActiveProfileId("妈妈");
