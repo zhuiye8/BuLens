@@ -9,7 +9,11 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["evals/**/*.test.ts", "packages/**/src/**/*.test.ts"],
+    include: [
+      "evals/**/*.test.ts",
+      "packages/**/src/**/*.test.ts",
+      "packages/**/test/**/*.test.ts",
+    ],
     environment: "node",
   },
 });

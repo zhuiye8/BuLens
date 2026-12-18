@@ -1,0 +1,26 @@
+- insert:
+    # 1. Curato Stdio MCP Server (headless: 8 model tools only, app tools hidden)
+    - id: curato-mcp
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      config:
+        serverName: curato
+        transport: stdio
+        command: !!js "process.versions.electron ? 'node' : process.execPath"
+        args:
+          - !!js "(() => { const p = process.getBuiltinModule('node:path'); const u = process.getBuiltinModule('node:url'); const f = process.getBuiltinModule('node:fs'); if (process.env.BUYLENS_REPO_DIR) return p.resolve(process.env.BUYLENS_REPO_DIR, 'packages/mcp-server/dist/index.js'); const baseDir = p.dirname(u.fileURLToPath(baseUrl)); const pkgLink = p.resolve(baseDir, 'node_modules/@curato/dsh-bundle'); const pkgDir = f.existsSync(pkgLink) ? f.realpathSync(pkgLink) : baseDir; return p.resolve(pkgDir, '../mcp-server/dist/index.js'); })()"
+        env:
+          BUYLENS_DATA_DIR: !!js "(() => { const p = process.getBuiltinModule('node:path'); const u = process.getBuiltinModule('node:url'); const f = process.getBuiltinModule('node:fs'); if (process.env.BUYLENS_DATA_DIR) return p.resolve(process.env.BUYLENS_DATA_DIR); if (process.env.BUYLENS_REPO_DIR) return p.resolve(process.env.BUYLENS_REPO_DIR, 'data'); const baseDir = p.dirname(u.fileURLToPath(baseUrl)); const pkgLink = p.resolve(baseDir, 'node_modules/@curato/dsh-bundle'); const pkgDir = f.existsSync(pkgLink) ? f.realpathSync(pkgLink) : baseDir; return p.resolve(pkgDir, '../../data'); })()"
+          BUYLENS_CDP_URL: !!js "process.env.BUYLENS_CDP_URL || 'http://127.0.0.1:9333'"
+          CURATO_DISABLE_APP_TOOLS: '1'
+        toolLoading: eager
+        startupTimeoutMs: 30000
+
+    # 2. Bundled shopping-pilot SOP skill (DSH-adapted, rank 600)
+    - id: curato-skill
+      name: '@curato/dsh-bundle/skill'
+
+    # 3. Host plugin: native `curato_review_proposal` tool gated by blocking `ctx.userQuestions.ask`
+    - id: curato-host
+      name: '@curato/dsh-bundle'
+      config:
+        dataDir: !!js "(() => { const p = process.getBuiltinModule('node:path'); const u = process.getBuiltinModule('node:url'); const f = process.getBuiltinModule('node:fs'); if (process.env.BUYLENS_DATA_DIR) return p.resolve(process.env.BUYLENS_DATA_DIR); if (process.env.BUYLENS_REPO_DIR) return p.resolve(process.env.BUYLENS_REPO_DIR, 'data'); const baseDir = p.dirname(u.fileURLToPath(baseUrl)); const pkgLink = p.resolve(baseDir, 'node_modules/@curato/dsh-bundle'); const pkgDir = f.existsSync(pkgLink) ? f.realpathSync(pkgLink) : baseDir; return p.resolve(pkgDir, '../../data'); })()"

@@ -1,0 +1,52 @@
+{
+  "name": "@curato/dsh-bundle",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "拾度 · Curato all-category personal shopping MCP, bundled SOP skill, and native L1 approval for DeepSeek Harness.",
+  "icon": "./icon.svg",
+  "engines": {
+    "node": ">=22.5.0",
+    "dsh": "^0.3.0-rc.3"
+  },
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./skill": "./lib/skill.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/*.js",
+    "assets/*.md",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@buylens/core": "workspace:*",
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-package-manifest": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-user-questions": "0.3.0-rc.3",
+    "@deepseek-ai/schemastery": "3.20.1",
+    "esbuild": "^0.25.0",
+    "yaml": "^2.7.1",
+    "zod": "^3.24.2"
+  }
+}

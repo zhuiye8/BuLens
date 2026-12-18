@@ -12,6 +12,7 @@ data/
 node_modules/
 packages/*/node_modules/
 packages/*/dist/
+packages/dsh-plugin/lib/
 packages/mcp-server/assets/
 *.tsbuildinfo
 

@@ -8,7 +8,8 @@
     "node": ">=22.5.0"
   },
   "scripts": {
-    "build": "pnpm --filter @buylens/core build && pnpm --filter @buylens/browser-cdp build && pnpm --filter @buylens/mcp-app build && pnpm --filter @buylens/mcp-server build",
+    "build": "pnpm --filter @buylens/core build && pnpm --filter @buylens/browser-cdp build && pnpm --filter @buylens/mcp-app build && pnpm --filter @buylens/mcp-server build && pnpm --filter @curato/dsh-bundle build",
+    "build:dsh": "pnpm --filter @curato/dsh-bundle build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "eval": "vitest run evals/",
